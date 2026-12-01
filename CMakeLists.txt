@@ -55,7 +55,7 @@ set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT
 # The DX12 proxy: dxgi.dll beside F1_2020_dx12.exe. Built into bin/dx12 so that the test programs in bin keep
 # loading the system dxgi.dll.
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
-  src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp
+  src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
 target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)

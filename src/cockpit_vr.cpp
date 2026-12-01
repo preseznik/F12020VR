@@ -14,11 +14,26 @@ extern "C" void f12020vrCameraHandlerThunk();
 
 namespace f12020vr::cockpit {
 namespace {
-// F1_2020.exe 1.0.75.9689 (SHA-256 c3b62b2f…, checked by the proxy before anything is installed).
-constexpr uintptr_t CameraHandlerRva=0x148a2e0;
-constexpr uint8_t CameraHandlerBytes[16]={0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x55,0x48,0x8d,0xac,0x24,0x00};
-// Command types (148a2e0's switch): 4 world matrix, 5 projection parameters, 8 both (parameters at +0x10, world +0x80).
+// Command types (the handler's switch): 4 world matrix, 5 projection parameters, 8 both.
 constexpr int SetWorld=4,SetProjection=5,SetCamera=8;
+
+// Steam build 6711724; the proxy checks the executable's SHA-256 before anything is installed.
+struct Profile {
+    const char* name;
+    uintptr_t handlerRva;
+    const uint8_t* bytes;
+    size_t byteCount;
+    unsigned cameraParameters,cameraWorld; // type 8's payload offsets, in floats
+};
+// F1_2020.exe (SHA-256 c3b62b2f…): 148a2e0, type 8 parameters at +0x10 and world at +0x80.
+constexpr uint8_t Dx11HandlerBytes[]={0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x55,0x48,0x8d,0xac,0x24,0x00};
+// F1_2020_dx12.exe (SHA-256 5fd6ac64…): 1497ae0, the same code with a 0x10 larger frame; type 8 parameters at +0x20
+// and world at +0x90 (docs/research/dx12-camera.md).
+constexpr uint8_t Dx12HandlerBytes[]={0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x55,0x48,0x8d,0xac,0x24,0xf0,0xfa,0xff,0xff,
+                                      0x48,0x81,0xec,0x10,0x06};
+constexpr Profile Profiles[]={{"F1_2020.exe",0x148a2e0,Dx11HandlerBytes,sizeof(Dx11HandlerBytes),0x10/4,0x80/4},
+                              {"F1_2020_dx12.exe",0x1497ae0,Dx12HandlerBytes,sizeof(Dx12HandlerBytes),0x20/4,0x90/4}};
+const Profile* profile{};
 
 Logger logger{};
 CameraObserver observer{};
@@ -54,7 +69,7 @@ bool MainView(uintptr_t handler,int type,const float* payload) noexcept {
     const auto known=mainHandler.load(std::memory_order_acquire);
     if(known) return handler==known;
     if(type!=SetCamera && type!=SetProjection) return false;
-    const float* p=type==SetCamera ? payload+4 : payload;
+    const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
     const float aspect=sceneAspect.load();
     if(!eyecamera::PlainPerspective(p) || aspect<=0.f || std::fabs(p[eyecamera::Width]/p[eyecamera::Height]-aspect)>.01f*aspect || p[0x30/4]<1000.f) return false;
     uintptr_t expected{};
@@ -69,7 +84,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
     using namespace f12020vr::cockpit;
     try {
         if(observer) observer(handler,command,payload,returnAddress);
-        if(!command || !payload) return;
+        if(!command || !payload || !profile) return;
         const int type=*command;
         if(type!=SetWorld && type!=SetProjection && type!=SetCamera) return;
         if(!MainView(handler,type,payload)) return;
@@ -78,7 +93,8 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         EyeRequest eye;
         if(!ReadRequest(eye)) return;
         bool applied=true;
-        if(type==SetCamera) applied=f12020vr::eyecamera::ApplyFov(payload+4,eye.fov) && f12020vr::eyecamera::ApplyPose(payload+32,eye.pose);
+        if(type==SetCamera) applied=f12020vr::eyecamera::ApplyFov(payload+profile->cameraParameters,eye.fov) &&
+                                    f12020vr::eyecamera::ApplyPose(payload+profile->cameraWorld,eye.pose);
         else if(type==SetProjection) applied=f12020vr::eyecamera::ApplyFov(payload,eye.fov);
         else applied=f12020vr::eyecamera::ApplyPose(payload,eye.pose);
         if(applied) {
@@ -94,20 +110,24 @@ bool Requested() noexcept {
     return GetEnvironmentVariableW(L"F12020VR_STEREO",value,8)==1 && value[0]==L'1';
 }
 
-bool Install(Logger log,CameraObserver cameraObserver) noexcept {
+bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noexcept {
     static std::once_flag once;
     static bool installed{};
     std::call_once(once,[&] {
         logger=log; observer=cameraObserver;
+        const auto& selected=Profiles[executable==Executable::Dx12 ? 1 : 0];
         imageBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        auto* target=reinterpret_cast<uint8_t*>(imageBase+CameraHandlerRva);
-        if(std::memcmp(target,CameraHandlerBytes,sizeof(CameraHandlerBytes))) { if(log) log("XR stereo refused: camera handler bytes differ"); return; }
+        auto* target=reinterpret_cast<uint8_t*>(imageBase+selected.handlerRva);
+        if(std::memcmp(target,selected.bytes,selected.byteCount)) { if(log) log("XR stereo refused: %s camera handler bytes differ",selected.name); return; }
+        profile=&selected;
         const auto initialized=MH_Initialize();
         if(initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) { if(log) log("XR stereo unavailable: MinHook=%d",initialized); return; }
         const auto created=MH_CreateHook(target,reinterpret_cast<void*>(&f12020vrCameraHandlerThunk),&f12020vrRealCameraHandler);
         const auto enabled=created==MH_OK ? MH_EnableHook(target) : created;
         installed=enabled==MH_OK;
-        if(log) log("XR stereo camera hook at 0x%llx create=%d enable=%d observer=%u",static_cast<unsigned long long>(CameraHandlerRva),created,enabled,unsigned(cameraObserver!=nullptr));
+        if(!installed) profile=nullptr;
+        if(log) log("XR stereo camera hook %s at 0x%llx create=%d enable=%d observer=%u",selected.name,static_cast<unsigned long long>(selected.handlerRva),
+                    created,enabled,unsigned(cameraObserver!=nullptr));
     });
     return installed;
 }

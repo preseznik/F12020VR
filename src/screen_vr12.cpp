@@ -3,7 +3,10 @@
 // place of the D3D11 draw. XR_KHR_D3D12_enable binds the game's device and the queue its swapchain presents on, so
 // the copy runs after the frame the game just submitted and before its Present, and the runtime waits on that queue
 // before it reads the image.
+// Stereo (F12020VR_STEREO=1, cockpit_vr.h): alternate-eye pairs as in screen_vr.cpp, each eye's frame copied 1:1 into
+// that eye's image (both images have the back buffer's size); menus and loading screens use the virtual screen.
 #include "screen_vr12.h"
+#include "cockpit_vr.h"
 #include "d3d12_copy.h"
 #include "screen_settings.h"
 #include "screenshot.h"
@@ -14,12 +17,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 namespace f12020vr::screenvr12 {
 namespace {
 using Microsoft::WRL::ComPtr;
-constexpr unsigned MaxRestarts=4;  // a larger back buffer opens the session again at its size
+constexpr unsigned MaxRestarts=8;  // a back buffer the images no longer fit opens the session again at its size
 constexpr unsigned MaxCaptures=8;
 
 std::atomic<Logger> logger{};
@@ -36,9 +40,14 @@ struct ScreenState {
     ComPtr<ID3D12CommandQueue> queue;
     screen::Settings settings;
     RecenterPoll recenter;
-    D3D12Readback capture; // lab captures (F12020VR_LAB_CAPTURE=1); xr-sim cannot capture D3D12 images
+    D3D12Readback capture,captureRight; // lab captures (F12020VR_LAB_CAPTURE=1); xr-sim cannot capture D3D12 images
     std::wstring folder;
-    bool captureRequested{};
+    bool captureRequested{},pairCapture{};
+    // Stereo: one headset frame per pair of game frames, left eye first.
+    bool stereo{};
+    std::optional<XrRuntime::Frame> pair;
+    unsigned expectEye{};
+    uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
     unsigned captures{},waits{},restarts{};
     UINT imageWidth{},imageHeight{};
     uint64_t sequence{};
@@ -61,15 +70,16 @@ void Stop(ScreenState& state,const char* reason) noexcept {
             }
         }
     } catch(...) { }
+    cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
-    state.capture={};
+    state.capture={}; state.captureRight={}; state.pairCapture=false;
     state.xr.Shutdown(); state.device.Reset(); state.queue.Reset();
 }
 
 // Opens the XR session with image zero at the back buffer's size and format family.
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
     if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format)) { Stop(state,"initialization"); return false; }
-    state.imageWidth=UINT(back.Width); state.imageHeight=back.Height; state.capture={};
+    state.imageWidth=UINT(back.Width); state.imageHeight=back.Height; state.capture={}; state.captureRight={}; state.pairCapture=false;
     if(auto log=logger.load()) log("XR screen enabled on the game's D3D12 queue: image %ux%u format=%u; the first focused, tracked frame centres the screen",
                                   state.imageWidth,state.imageHeight,unsigned(state.xr.Format()));
     return true;
@@ -80,11 +90,15 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         if(state.stopped) return false;
         if(queue!=state.queue.Get()) { Stop(state,"game-queue-changed"); return false; }
         if(FormatFamily(back.Format)!=FormatFamily(state.xr.Format())) { Stop(state,"back-buffer-format-changed"); return false; }
-        if(back.Width<=state.imageWidth && back.Height<=state.imageHeight) return true;
-        // A larger window or resolution: the session opens again with image zero at the new size.
+        // The screen shows a smaller back buffer's rectangle; stereo eyes need the images' exact size.
+        const bool fits=state.stereo ? back.Width==state.imageWidth && back.Height==state.imageHeight :
+                                       back.Width<=state.imageWidth && back.Height<=state.imageHeight;
+        if(fits) return true;
+        // Another window size or resolution: the session opens again with the images at the new size.
         if(++state.restarts>MaxRestarts) { Stop(state,"back-buffer-grew"); return false; }
-        if(auto log=logger.load()) log("XR screen reopens for a larger back buffer %llux%u (image %ux%u)",
+        if(auto log=logger.load()) log("XR screen reopens for a back buffer of %llux%u (images %ux%u)",
                                       static_cast<unsigned long long>(back.Width),back.Height,state.imageWidth,state.imageHeight);
+        cockpit::Withdraw(); state.pair.reset();
         if(!state.copier.WaitIdle()) { Stop(state,"copy-timeout"); return false; }
         state.xr.Shutdown();
         return Open(state,back);
@@ -93,6 +107,8 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.settings=screen::Settings::Read(RuntimeLog);
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
     state.folder=screen::EnvironmentPath(L"F12020VR_LOG_DIR");
+    state.stereo=cockpit::Requested();
+    if(state.stereo) RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
     if(auto log=logger.load()) log("XR screen width=%.2f m distance=%.2f m recenter_key=%s tilt=%u lab_capture=%u",state.settings.placement.width,
                                   state.settings.placement.distance,state.settings.recenterKey.Describe().c_str(),unsigned(state.settings.recenterTilt),
                                   unsigned(state.captureRequested && !state.folder.empty()));
@@ -103,18 +119,86 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     return Open(state,back);
 }
 
-// Lab only: waits for the GPU (a hitch), then writes headset-screen-<frame>.bmp.
-void SaveCapture(ScreenState& state,uint64_t submitted) {
+bool CaptureDue(const ScreenState& state,uint64_t frame) noexcept {
+    return state.captureRequested && !state.folder.empty() && state.captures<MaxCaptures && (frame==300 || frame%1500==0);
+}
+
+// Lab only: waits for the GPU (a hitch), then writes headset-<name>-<frame>.bmp.
+void SaveCapture(ScreenState& state,D3D12Readback& readback,const wchar_t* name,uint64_t frame) {
     auto log=logger.load();
-    const uint8_t* data=state.copier.WaitIdle() ? state.capture.Map() : nullptr;
-    if(!data) { if(log) log("XR screen capture unavailable"); return; }
-    const auto image=screenshot::Bmp(state.capture.width,state.capture.height,data,state.capture.footprint.Footprint.RowPitch,state.capture.rgba);
-    state.capture.Unmap();
-    const auto path=std::filesystem::path(state.folder)/(L"headset-screen-"+std::to_wstring(submitted)+L".bmp");
+    const uint8_t* data=state.copier.WaitIdle() ? readback.Map() : nullptr;
+    if(!data) { if(log) log("XR capture unavailable"); return; }
+    const auto image=screenshot::Bmp(readback.width,readback.height,data,readback.footprint.Footprint.RowPitch,readback.rgba);
+    readback.Unmap();
+    const auto path=std::filesystem::path(state.folder)/(std::wstring(L"headset-")+name+L"-"+std::to_wstring(frame)+L".bmp");
     std::ofstream output(path,std::ios::binary|std::ios::trunc);
     output.write(reinterpret_cast<const char*>(image.data()),std::streamsize(image.size()));
-    if(log) log("XR screen capture frame=%llu saved=%u %ux%u",static_cast<unsigned long long>(submitted),unsigned(output.good() && !image.empty()),
-                state.capture.width,state.capture.height);
+    if(log) log("XR capture %ls frame=%llu saved=%u %ux%u",name,static_cast<unsigned long long>(frame),unsigned(output.good() && !image.empty()),
+                readback.width,readback.height);
+}
+
+void PublishEye(ScreenState& state,unsigned eye) {
+    const auto& views=state.pair->Views();
+    cockpit::EyeRequest request;
+    request.id=++state.nextId; request.eye=eye;
+    request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
+    cockpit::Publish(request);
+    state.expectEye=eye; state.expectId=request.id;
+}
+
+// One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main
+// view's camera used; it goes to that eye's image when it is the eye this pair expects. After the right eye the pair
+// is submitted with the poses the game rendered, and the next pair begins (waiting for the headset's frame),
+// publishing its left eye for the next game frame. Returns false when this Present is not part of a stereo pair: the
+// caller shows it on the virtual screen.
+bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT height) {
+    uint64_t id{}; unsigned eye{};
+    const bool seen=cockpit::TakeSeen();
+    const bool rendered=cockpit::TakeUsed(id,eye);
+    auto log=logger.load();
+    if(state.pair) {
+        if(rendered && id==state.expectId && eye==state.expectEye) {
+            auto image=state.pair->AcquireEye(eye);
+            auto* resource=image.Resource12();
+            if(eye==0) state.pairCapture=resource && CaptureDue(state,state.pairs+1) && state.capture.Prepare(state.device.Get(),resource,width,height) &&
+                                         state.captureRight.Prepare(state.device.Get(),resource,width,height);
+            auto* readback=state.pairCapture ? (eye==0 ? &state.capture : &state.captureRight) : nullptr;
+            if(!resource || width!=image.Width() || height!=image.Height() || !state.copier.Copy(back,resource,width,height,readback) || !image.Complete()) {
+                Stop(state,"stereo-eye-incomplete"); return true;
+            }
+            if(eye==0) { PublishEye(state,1); return true; }
+            const bool submitted=state.pair->Submit();
+            state.pair.reset();
+            if(!submitted) { Stop(state,"stereo-pair-incomplete"); return true; }
+            ++state.pairs;
+            if(log && (state.pairs<=3 || state.pairs%300==0))
+                log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
+                    static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
+            if(state.pairCapture) {
+                ++state.captures; state.pairCapture=false;
+                SaveCapture(state,state.capture,L"left",state.pairs); SaveCapture(state,state.captureRight,L"right",state.pairs);
+            }
+        } else {
+            // The main view rendered another eye or not at all: never show half a pair.
+            state.pair.reset(); cockpit::Withdraw(); ++state.dropped; state.pairCapture=false;
+            if(log && state.dropped<=8)
+                log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
+                    static_cast<unsigned long long>(state.expectId),eye,state.expectEye);
+            if(!seen) { ++state.fallbacks; return false; }
+        }
+    } else if(!seen) {
+        ++state.fallbacks; // No main view (menus, loading): the virtual screen until it returns.
+        return false;
+    }
+    auto frame=state.xr.BeginFrame(++state.sequence);
+    if(!frame) {
+        if(state.xr.Exiting()) Stop(state,"runtime-unavailable");
+        return false; // Not centred yet: the screen path waits too.
+    }
+    state.pair.emplace(std::move(frame));
+    PublishEye(state,0);
+    // This Present's image was rendered before the pair began, without an eye: the headset keeps its last frame.
+    return true;
 }
 
 struct RenderingScope {
@@ -151,18 +235,21 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             state.xr.RequestRecenter(state.settings.recenterTilt);
             RuntimeLog(("XR recenter requested key="+state.settings.recenterKey.Describe()+(state.settings.recenterTilt ? " tilt=1" : "")).c_str());
         }
+        const UINT width=UINT(desc.Width),height=desc.Height;
+        if(state.stereo) {
+            cockpit::SetSceneAspect(float(width)/float(height));
+            if(StereoPresent(state,back.Get(),width,height) || state.stopped) return;
+        }
         auto frame=state.xr.BeginScreenFrame(++state.sequence);
         if(!frame) {
             if(state.xr.Exiting()) Stop(state,"runtime-unavailable");
             else if(state.waits<8 && state.sequence%90==0) { ++state.waits; RuntimeLog("XR screen waiting for the headset session"); }
             return;
         }
-        const UINT width=UINT(desc.Width),height=desc.Height;
         const uint64_t next=state.xr.ScreenSubmitted()+1;
         auto eye=frame.AcquireEye(0);
         auto* image=eye.Resource12();
-        const bool capture=image && state.captureRequested && !state.folder.empty() && state.captures<MaxCaptures &&
-                           (next==300 || next%1500==0) && state.capture.Prepare(state.device.Get(),image,width,height);
+        const bool capture=image && CaptureDue(state,next) && state.capture.Prepare(state.device.Get(),image,width,height);
         const bool ready=image && width<=eye.Width() && height<=eye.Height() &&
                          state.copier.Copy(back.Get(),image,width,height,capture ? &state.capture : nullptr) && eye.Complete();
         if(!ready || !frame.SubmitScreen(float(width)/float(height),state.settings.placement.distance,state.settings.placement.width,width,height)) {
@@ -170,7 +257,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         }
         const auto submitted=state.xr.ScreenSubmitted();
         if(submitted<=3 || submitted%600==0) log("XR screen submitted=%llu source=%ux%u format=%u",static_cast<unsigned long long>(submitted),width,height,unsigned(desc.Format));
-        if(capture) { ++state.captures; SaveCapture(state,submitted); }
+        if(capture) { ++state.captures; SaveCapture(state,state.capture,L"screen",submitted); }
     } catch(...) { Stop(*State(),"present-exception"); }
 }
 }

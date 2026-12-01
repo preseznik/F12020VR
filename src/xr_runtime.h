@@ -92,9 +92,9 @@ public:
     XrRuntime& operator=(const XrRuntime&) = delete;
     bool Initialize(ID3D11Device* device,float outputScale=1.f,uint32_t expectedWidth=0,uint32_t expectedHeight=0,bool overlay=false,bool seatPanel=false,bool perfPanel=false) noexcept;
     // D3D12 (F1_2020_dx12.exe): the game's device and the command queue its swapchain presents on
-    // (XR_KHR_D3D12_enable). Images are copy destinations, no views. screenWidth/screenHeight size image zero for the
-    // virtual screen (0: the recommended eye size); screenFormat is the back buffer's, which image zero's format family
-    // must match for CopyTextureRegion (8-bit RGBA or BGRA).
+    // (XR_KHR_D3D12_enable). Images are copy destinations, no views. screenWidth/screenHeight size both eye images (the
+    // virtual screen uses image zero) to the back buffer (0: the recommended eye size); screenFormat is the back
+    // buffer's, which the images' format family must match for CopyTextureRegion (8-bit RGBA or BGRA).
     bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat) noexcept;
     bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;

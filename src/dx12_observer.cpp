@@ -3,6 +3,7 @@
 // queue as the "device", and Present / Present1 carry every frame. Diagnostics never change a call's result.
 #include "dx12_observer.h"
 #include "background_play.h"
+#include "cockpit_vr.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
 #include <MinHook.h>
@@ -102,6 +103,8 @@ void Initialize() {
             unsigned(state.enabled),unsigned(state.vr),unsigned(state.supported),unsigned(state.labBackground),hash.c_str());
         if(!state.supported) { Log("Unsupported executable: every instrumentation refused; dxgi exports remain pass-through"); return; }
         if(backgroundplay::Requested()) backgroundplay::Install(Log);
+        // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
+        if(state.vr && cockpit::Requested()) cockpit::Install(cockpit::Executable::Dx12,Log);
         state.initialized=true;
     });
 }

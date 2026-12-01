@@ -308,9 +308,9 @@ void ObserveCreation(HRESULT result, ID3D11Device* device, IDXGISwapChain* chain
         // Head-tracked stereo for the main view: only for the supported executable in a VR session.
         if(state.vr && state.supported && cockpit::Requested()) {
 #if defined(F12020VR_RESEARCH_PATCHES)
-            cockpit::Install(Log, research::CameraObserver());
+            cockpit::Install(cockpit::Executable::Dx11, Log, research::CameraObserver());
 #else
-            cockpit::Install(Log);
+            cockpit::Install(cockpit::Executable::Dx11, Log);
 #endif
         }
     } catch(...) { Log("Observer failed; D3D11 call result preserved"); }

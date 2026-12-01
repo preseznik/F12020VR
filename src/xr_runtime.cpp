@@ -209,8 +209,9 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
             double(view.maxImageRectWidth)/width,double(view.maxImageRectHeight)/height,std::sqrt(double(MaxEyePixels)/(width*height))});
         eye.width=expectedWidth ? expectedWidth : std::max(1u,uint32_t(width*factor));
         eye.height=expectedHeight ? expectedHeight : std::max(1u,uint32_t(height*factor));
-        // D3D12's virtual screen: image zero takes the game's back buffer 1:1.
-        if(i==0 && screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
+        // D3D12 copies the game's back buffer 1:1 (no scaling): into image zero for the virtual screen, and into each
+        // eye's image for stereo, where the eye's field of view maps the whole image whatever its aspect.
+        if(i<2 && screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
         if(i==2) {
             const auto panelScale=std::min({1.,1536./width,1536./height});
             eye.width=std::max(1u,uint32_t(width*panelScale));
