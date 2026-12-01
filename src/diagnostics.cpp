@@ -4,6 +4,7 @@
 #include "diagnostics.h"
 #include "screenshot.h"
 #include "frame_timing.h"
+#include "screen_vr.h"
 #if defined(F12020VR_RESEARCH_PATCHES)
 #include "research_patch.h"
 #endif
@@ -33,7 +34,7 @@ struct State {
     std::mutex logMutex;
     FILE* log{}; // Kept open until process exit; never closed under loader lock.
     std::filesystem::path logDirectory;
-    bool enabled{}, supported{}, fixture{}, attached{};
+    bool enabled{}, vr{}, supported{}, fixture{}, attached{};
     std::unordered_set<IDXGISwapChain*> chains;
     std::unordered_set<ID3D11Device*> observedDevices;
     std::atomic_uint32_t devices{}, swapchains{}, presents{}, resizes{}, failedPresents{}, failedResizes{}, width{}, height{};
@@ -84,6 +85,8 @@ void Initialize() noexcept {
             auto& state = GetState();
             wchar_t flag[8]{};
             state.enabled = GetEnvironmentVariableW(L"F12020VR_DIAGNOSTICS", flag, 8) == 1 && flag[0] == L'1';
+            // A VR session always logs: the headset session's few lines are what a report needs.
+            state.vr = screenvr::Requested();
             wchar_t hostPath[32768]{};
             const auto length = GetModuleFileNameW(nullptr, hostPath, 32768);
             const bool pathValid = length && length < 32768;
@@ -94,7 +97,7 @@ void Initialize() noexcept {
             // can make a real game eligible for the synthetic fixture allowance.
             state.fixture = pathValid && _wcsicmp(std::filesystem::path(hostPath).filename().c_str(), L"F12020VR.NativeFixture.exe") == 0;
 #endif
-            if(state.enabled) {
+            if(state.enabled || state.vr) {
                 wchar_t folder[32768]{};
                 const auto count = GetEnvironmentVariableW(L"F12020VR_LOG_DIR", folder, 32768);
                 if(count && count < 32768) {
@@ -108,8 +111,8 @@ void Initialize() noexcept {
                 }
             }
             QueryPerformanceFrequency(&state.frequency);
-            Log("F12020VR native schema=1 diagnostics=%u supported_host=%u synthetic_fixture=%u stereo=false exe_sha256=%s",
-                state.enabled, state.supported, state.fixture, hash.c_str());
+            Log("F12020VR native schema=1 diagnostics=%u vr_screen=%u supported_host=%u synthetic_fixture=%u stereo=false exe_sha256=%s",
+                state.enabled, state.vr, state.supported, state.fixture, hash.c_str());
             if(!state.supported && !state.fixture) Log("Unsupported executable: all game instrumentation refused; D3D11 exports remain pass-through");
         });
     } catch(...) { Log("Diagnostic initialization failed; pass-through retained"); }
@@ -185,6 +188,8 @@ bool Observed(IDXGISwapChain* chain) {
     return state.chains.contains(chain);
 }
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT flags) {
+    // The headset screen first, so that it shows the frame the monitor is about to show.
+    try { if(GetState().vr && GetState().supported && Observed(chain) && !(flags & DXGI_PRESENT_TEST)) screenvr::BeforePresent(chain, Log); } catch(...) { }
     try { if(Observed(chain) && !(flags & DXGI_PRESENT_TEST)) screenshot::BeforePresent(chain, Log); } catch(...) { }
     const auto presentStarted = frametiming::Now();
     const HRESULT result = realPresent(chain, interval, flags);
@@ -274,7 +279,7 @@ void ObserveCreation(HRESULT result, ID3D11Device* device, IDXGISwapChain* chain
 #if defined(F12020VR_RESEARCH_PATCHES)
         if(state.supported && state.enabled) research::Apply(Log);
 #endif
-        if(!state.enabled || (!state.supported && !state.fixture)) return;
+        if((!state.enabled && !state.vr) || (!state.supported && !state.fixture)) return;
         Log("D3D11 creation result=0x%08lx device=%p swapchain=%p", result, device, chain);
         if(FAILED(result)) return;
         if(device) {

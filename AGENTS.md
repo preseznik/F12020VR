@@ -36,7 +36,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
   `--stop-after <s>`, `--window 1280x720`, `--diagnostics`, `--runtime-manifest <json>` (xr-sim x64:
   `build/xr-sim-x64/xrsim-x64.json`), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`. Outcome
-  in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder.
+  in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
+  headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with
+  `GRIDAUTOSPORTVR/.deps/xr-sim/tools/xrsim-shot.ps1 -Dir <that folder>` while the session runs.
 
 ## Building
 

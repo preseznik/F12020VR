@@ -223,6 +223,9 @@ Public Class VrSession
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
             start.Environment("F12020VR_LOG_DIR") = logFolder
             start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath
+            ' The seated screen's recenter key ("key modifiers") and whether recentering also levels pitch and roll.
+            start.Environment("F12020VR_RECENTER_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.RecenterKey, settings.RecenterModifiers)
+            start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
             VrApiLayers.Configure(start, layers)
             If options.Research Then
                 For Each pair In options.ResearchEnvironment

@@ -178,7 +178,7 @@ Public Class MainForm
             valid = True
             state.Text = If(SessionActive, "A VR session is running. F12020VR restores the original files when F1 2020 closes.",
                             If(files.Pending, "Files from an earlier VR session have not been restored yet. Choose Restore original files.",
-                               "Supported F1 2020 found (Steam build 6711724). Early build: Launch VR runs the game with F12020VR loaded, but the headset shows nothing yet."))
+                               "Supported F1 2020 found (Steam build 6711724). Early build: Launch VR shows the game on a large screen in the headset; the 3D cockpit comes next."))
         Catch ex As IOException
             state.Text = ex.Message
         End Try

@@ -27,7 +27,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/generate_ex
 # The game-independent VR pieces are built in now; F1 2020's engine hooks join them only after
 # their research pins them to the supported executable (docs/research).
 set(F12020VR_VR_SOURCES src/xr_runtime.cpp src/texture_presenter.cpp src/seat_panel.cpp
-  src/frame_timing.cpp src/gpu_usage.cpp src/performance_display.cpp)
+  src/frame_timing.cpp src/gpu_usage.cpp src/performance_display.cpp src/screen_vr.cpp)
 
 function(add_proxy target)
   add_library(${target} SHARED src/proxy.cpp src/diagnostics.cpp src/screenshot.cpp ${F12020VR_VR_SOURCES}
