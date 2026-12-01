@@ -1,0 +1,43 @@
+# F12020VR agent notes
+
+Native stereo VR with head tracking for **F1 2020** (Steam app 1080110, build 6711724). Work is tracked
+in ProJict project **F12020VR**; read its items and notes before starting.
+
+## Target
+
+- `D:\SteamLibrary\steamapps\common\F1 2020\F1_2020.exe`: DX11, x64, 1.0.75.9689, SHA-256
+  `c3b62b2f256645a3db7e4b1e5c7f384df2f6c86619aa2d1705ba9d4ea9760e97`. Nothing else is supported.
+- `F1_2020_dx12.exe` never loads `d3d11.dll`; DX12 is on hold until DX11 VR works.
+
+## Rules
+
+- Bootstrapped from DIRT3VR (`docs/source-baseline.md`). When taking more from DIRT3VR, GRID2VR,
+  DiRT2VR or GRIDAUTOSPORTVR, `git fetch` and `pull --ff-only` there first (a cloud agent pushes to
+  DIRT3VR), copy only game-independent code, and record the source commit and file in
+  `docs/source-baseline.md`. Never carry another game's RVAs, offsets, shader hashes or exe hashes.
+- Game knowledge is RVAs pinned to the exe SHA-256, with the original bytes checked before every hook or
+  patch. Static findings go in `docs/research` with reproducible evidence.
+- Native code is x64 (after ProJict 6616f74d): one calling convention, no inline asm, `uintptr_t` for
+  pointers, 64-bit OpenXR runtimes.
+- Diagnostics must never change the result of a game API call; failures keep pass-through.
+- Every game file a session changes is journaled and restored (DIRT3VR's Recovery design).
+- Launcher sections are created with `LauncherLayout.Section` (collapsible, remembered).
+
+## Running the game
+
+- Before any game or benchmark run, claim the ProJict resource **"PC4080S game + GPU"** and release it after.
+- Never ask the user to put on the headset. Test with xr-sim (x64) or the SteamVR null driver; ask a
+  person only for what needs one (driving, comfort).
+
+## Building
+
+```powershell
+pwsh tools/build.ps1          # bootstrap deps, native + tests, controller DLL, launcher
+pwsh tools/package.ps1 -Channel Experimental   # ZIP + Inno Setup 7 Setup.exe + SHA256SUMS
+```
+
+`docs/` and `tests/` are kept in the local checkout only, as in DIRT3VR.
+
+## Commits
+
+No `Co-Authored-By` lines and no added contributors (the user's standing instruction).

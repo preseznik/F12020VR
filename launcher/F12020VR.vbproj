@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>F12020VR</RootNamespace>
+    <StartupObject>F12020VR.Program</StartupObject>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>F12020VR</AssemblyName>
+    <Version>0.0.1</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>assets\F12020VR.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishTrimmed>false</PublishTrimmed>
+    <!-- Stable or Experimental (tools/package.ps1 -Channel); an Experimental-ring release keeps a plain version, as in DiRT2VR and GRID2VR. -->
+    <ReleaseChannel Condition="'$(ReleaseChannel)' == ''">Stable</ReleaseChannel>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Import Include="System.IO" />
+    <Import Include="System.Diagnostics" />
+    <Import Include="System.Threading.Tasks" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Windows also show the icon; single-file publishing keeps it as a managed resource. -->
+    <EmbeddedResource Include="assets\F12020VR.ico" LogicalName="F12020VR.ico" />
+  </ItemGroup>
+</Project>

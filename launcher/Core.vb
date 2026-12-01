@@ -1,0 +1,319 @@
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Text.Json
+Imports System.Text.RegularExpressions
+Imports Microsoft.Win32
+
+Public Module SafeFiles
+    Public ReadOnly JsonOptions As New JsonSerializerOptions With {.WriteIndented = True, .PropertyNameCaseInsensitive = True}
+
+    Public Sub NoLinks(path As String)
+        Dim current = IO.Path.GetFullPath(path)
+        Do While Not String.IsNullOrEmpty(current)
+            Try
+                If (File.GetAttributes(current) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Linked paths are not supported: " & current)
+            Catch ex As FileNotFoundException
+                ' A new leaf is expected; its existing parents must still be checked.
+            Catch ex As DirectoryNotFoundException
+            End Try
+            current = IO.Path.GetDirectoryName(current)
+        Loop
+    End Sub
+
+    Public Function Hash(path As String) As String
+        Using stream = File.OpenRead(path)
+            Return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant()
+        End Using
+    End Function
+
+    Public Function HashBytes(bytes As Byte()) As String
+        Return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
+    End Function
+
+    Public Function IsReadOnly(path As String) As Boolean
+        Return (File.GetAttributes(path) And FileAttributes.ReadOnly) <> 0
+    End Function
+
+    Public Sub SetReadOnly(path As String, value As Boolean)
+        Dim attributes = File.GetAttributes(path)
+        Dim updated = If(value, attributes Or FileAttributes.ReadOnly, attributes And Not FileAttributes.ReadOnly)
+        If updated <> attributes Then File.SetAttributes(path, updated)
+    End Sub
+
+    ' Attributes that SetFileAttributes accepts; the replacement keeps these from the file it replaces.
+    Private Const CopiedAttributes As FileAttributes = FileAttributes.ReadOnly Or FileAttributes.Hidden Or FileAttributes.System Or FileAttributes.Archive Or FileAttributes.NotContentIndexed
+
+    ' Replacing a file keeps its attributes. Players make game settings read-only on
+    ' purpose, and Windows refuses to replace a read-only file even for administrators,
+    ' so the flag is lifted only for the rename and is back afterwards (adapted from DiRT2VR).
+    Public Sub WriteAtomic(path As String, bytes As Byte())
+        NoLinks(path)
+        Directory.CreateDirectory(IO.Path.GetDirectoryName(IO.Path.GetFullPath(path)))
+        Dim temporary = path & "." & Guid.NewGuid().ToString("N") & ".tmp"
+        Try
+            Using stream As New FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                stream.Write(bytes) : stream.Flush(True)
+            End Using
+            Dim existing = File.Exists(path)
+            Dim wasReadOnly = existing AndAlso IsReadOnly(path)
+            If existing Then
+                Dim kept = File.GetAttributes(path) And CopiedAttributes
+                File.SetAttributes(temporary, If(kept = 0, FileAttributes.Normal, kept))
+            End If
+            If wasReadOnly Then SetReadOnly(path, False)
+            Try
+                File.Move(temporary, path, True)
+            Finally
+                If wasReadOnly AndAlso File.Exists(path) Then SetReadOnly(path, True)
+            End Try
+        Finally
+            If File.Exists(temporary) Then SetReadOnly(temporary, False) : File.Delete(temporary)
+        End Try
+    End Sub
+
+    Public Sub SaveJson(Of T)(path As String, value As T)
+        WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions))
+    End Sub
+
+    Public Function ReadJson(Of T)(path As String) As T
+        NoLinks(path)
+        If New FileInfo(path).Length > 1024 * 1024 Then Throw New IOException("Data file is too large: " & path)
+        Dim bytes = File.ReadAllBytes(path)
+        ' Windows PowerShell 5.1 writes this prefix for -Encoding utf8.
+        ' System.Text.Json's byte overload expects the JSON itself, without BOM.
+        If bytes.Length >= 3 AndAlso bytes(0) = &HEF AndAlso bytes(1) = &HBB AndAlso bytes(2) = &HBF Then bytes = bytes.Skip(3).ToArray()
+        Dim value = JsonSerializer.Deserialize(Of T)(bytes, JsonOptions)
+        If value Is Nothing Then Throw New IOException("Empty data file: " & path)
+        Return value
+    End Function
+End Module
+
+' F1 2020 Steam build 6711724. Adapted from DIRT3VR launcher/Core.vb (0bb2fdf): SafeFiles is unchanged;
+' the install context, settings and discovery keep DIRT3VR's shape with DiRT 3's game, direct practice,
+' graphics, seat and post-effect settings removed until F1 2020's own are researched.
+Public Class InstallContext
+    ' F1_2020.exe (DX11) 1.0.75.9689. VR needs the DX11 executable: F1_2020_dx12.exe never loads d3d11.dll.
+    Public Const SupportedHash As String = "c3b62b2f256645a3db7e4b1e5c7f384df2f6c86619aa2d1705ba9d4ea9760e97"
+    Public Const Dx12Hash As String = "5fd6ac64158a5ffd2d001a4238365e4ac3749a496f150e42feea236dad1ee89d"
+    Public Const SteamAppId As String = "1080110"
+    Public Const ExecutableName As String = "F1_2020.exe"
+    Public Const Dx12ExecutableName As String = "F1_2020_dx12.exe"
+    Public ReadOnly GameRoot As String
+    Public ReadOnly UserRoot As String
+    Public ReadOnly GraphicsPath As String
+    Public ReadOnly PackageRoot As String
+    Public ReadOnly Id As String
+
+    Public Sub New(root As String, Optional userBase As String = Nothing, Optional graphics As String = Nothing, Optional package As String = Nothing)
+        If String.IsNullOrWhiteSpace(root) OrElse Not Path.IsPathFullyQualified(root) Then Throw New ArgumentException("Select an absolute game folder.")
+        If userBase IsNot Nothing AndAlso Not Path.IsPathFullyQualified(userBase) Then Throw New ArgumentException("The user data folder must be absolute.")
+        If graphics IsNot Nothing AndAlso Not Path.IsPathFullyQualified(graphics) Then Throw New ArgumentException("The graphics file path must be absolute.")
+        GameRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))
+        Id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(GameRoot.ToUpperInvariant()))).Substring(0, 24)
+        UserRoot = Path.Combine(If(userBase, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "F12020VR")), Id)
+        ' Expected from the executable's strings and the EGO games before it; confirmed by the first run (ProJict 45ca2a6d).
+        GraphicsPath = If(graphics, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games\F1 2020\hardwaresettings\hardware_settings_config.xml"))
+        PackageRoot = Path.GetFullPath(If(package, AppContext.BaseDirectory))
+    End Sub
+
+    Public ReadOnly Property PreferencesPath As String
+        Get
+            Return Path.Combine(UserRoot, "settings.json")
+        End Get
+    End Property
+
+    Public ReadOnly Property DiagnosticsPath As String
+        Get
+            Return Path.Combine(UserRoot, "diagnostics", "latest.json")
+        End Get
+    End Property
+
+    Public Const UnsupportedGame As String = "This F1_2020.exe is not supported: F12020VR needs the current Steam version of F1 2020 (version 1.0.75.9689, Steam build 6711724). Open F1 2020 in Steam → Properties → Installed Files → Verify integrity of game files, then try again. No game files were changed."
+
+    Public Sub ValidateGame()
+        SafeFiles.NoLinks(GameRoot)
+        Dim executable = Path.Combine(GameRoot, ExecutableName)
+        SafeFiles.NoLinks(executable)
+        If Not File.Exists(executable) Then Throw New IOException("F1_2020.exe was not found. Select the F1 2020 game folder.")
+        If SafeFiles.Hash(executable) <> SupportedHash Then Throw New IOException(UnsupportedGame)
+    End Sub
+
+    ' The refusal names the processes it found. Both executables count: either one holds the game's files.
+    Public Sub RequireClosed()
+        Dim running = GameProcessIds.Invoke()
+        If running.Length > 0 Then Throw New IOException("Close F1 2020 before launching again or restoring files. Still running: " & String.Join(", ", running.Select(Function(id) "F1 2020 (process " & id.ToString(Globalization.CultureInfo.InvariantCulture) & ")")) & ".")
+    End Sub
+
+    Public Shared Function GameRunning() As Boolean
+        Return GameProcessIds.Invoke().Length > 0
+    End Function
+
+    ' The IDs of the running F1 2020 processes (DX11 or DX12); tests may replace it.
+    Public Shared Property GameProcessIds As Func(Of Integer()) = AddressOf ListGameProcesses
+
+    Private Shared Function ListGameProcesses() As Integer()
+        Dim games = Process.GetProcessesByName("F1_2020").Concat(Process.GetProcessesByName("F1_2020_dx12")).ToArray()
+        Try
+            Return games.Select(Function(game) game.Id).ToArray()
+        Finally
+            For Each game In games
+                game.Dispose()
+            Next
+        End Try
+    End Function
+
+    ' How long the restore after a session waits for other F1 2020 processes to close.
+    Public Shared ReadOnly CloseGrace As TimeSpan = TimeSpan.FromSeconds(30)
+
+    ' After the session's game has exited, before its files are restored: waits up to timeout for every F1 2020
+    ' process to be gone. Returns whether none is left.
+    Public Shared Async Function WaitUntilClosedAsync(timeout As TimeSpan, Optional interval As TimeSpan? = Nothing) As Task(Of Boolean)
+        Dim waited = Stopwatch.StartNew()
+        While GameRunning()
+            If waited.Elapsed >= timeout Then Return False
+            Await Task.Delay(If(interval, TimeSpan.FromMilliseconds(500)))
+        End While
+        Return True
+    End Function
+End Class
+
+Public Class LauncherSettings
+    Public Property Version As Integer = 1
+    Public Property ModernInterface As Boolean = True
+    Public Property RuntimeMode As String = "system" ' New installs follow the PC's active OpenXR runtime (DIRT3VR #07626461).
+    Public Property SteamRuntimeManifest As String = ""
+    Public Property VdxrRuntimeManifest As String = ""
+    ' "Other OpenXR runtime": a 64-bit OpenXR runtime manifest the player browsed to, for headsets with their own runtime.
+    Public Property OtherRuntimeManifest As String = ""
+    Public Property DiagnosticLogging As Boolean = False
+    Public Property ExperimentalVrEnabled As Boolean = True
+    Public Property VrRenderScale As Integer = 100
+    Public Property RecenterKey As Integer = RecenterShortcut.DefaultKey
+    Public Property RecenterModifiers As Integer = 0
+    ' True: recentering turns to face forward and keeps the horizon level (as in GRID2VR and DIRT3VR).
+    Public Property RecenterKeepLevel As Boolean = True
+    ' Toggle VR between stereo and the flat virtual screen; F6 as in DIRT3VR, 0 = no key.
+    Public Const DefaultToggleVrKey As Integer = 117
+    Public Property ToggleVrKey As Integer = DefaultToggleVrKey
+    Public Property ToggleVrModifiers As Integer
+    ' "normal" (F1 2020's menus). Direct sessions (benchmark-driven) are added with their research.
+    Public Property LaunchMode As String = "normal"
+    Public Property SkipStartupMovies As Boolean = False
+    ' VR field of view and helmet view, as in DIRT3VR (#16a86c75, #47d16d40).
+    Public Const MinimumVrFieldOfView As Integer = 70
+    Public Const MinimumHelmetFieldOfView As Integer = 50
+    Public Property VrFieldOfView As Integer = 100
+    Public Property VrHelmetView As Boolean
+
+    Public Shared Function MinimumFieldOfView(helmetView As Boolean) As Integer
+        Return If(helmetView, MinimumHelmetFieldOfView, MinimumVrFieldOfView)
+    End Function
+
+    Public Function VrFovWidth() As Integer
+        Return If(VrHelmetView, 100, VrFieldOfView)
+    End Function
+
+    Public Function VrFovHeight() As Integer
+        Return VrFieldOfView
+    End Function
+
+    ' Why a key can't toggle VR, or "" when it can (0 = no key): never the recenter key.
+    Public Shared Function ToggleVrKeyProblem(key As Integer, modifiers As Integer, recenterKey As Integer, recenterModifiers As Integer) As String
+        If key = 0 Then Return ""
+        If Not RecenterShortcut.Valid(key, modifiers) Then Return "Choose another Toggle VR key. Windows shortcuts such as Alt+Tab are reserved."
+        If key = recenterKey AndAlso modifiers = recenterModifiers Then Return "Toggle VR and recentering need different keys."
+        Return ""
+    End Function
+
+    Public Sub Validate()
+        If Version <> 1 Then Throw New IOException("Unsupported launcher settings version. The existing settings were preserved.")
+        If Not VrRuntime.Modes.Contains(RuntimeMode) Then Throw New IOException("Choose VDXR, SteamVR or another OpenXR runtime.")
+        If OtherRuntimeManifest Is Nothing OrElse OtherRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid OpenXR runtime path.")
+        If SteamRuntimeManifest Is Nothing OrElse SteamRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid SteamVR runtime path.")
+        If VdxrRuntimeManifest Is Nothing OrElse VdxrRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid VDXR runtime path.")
+        If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
+        If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
+        Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)
+        If toggleKey <> "" Then Throw New IOException(toggleKey)
+        If ToggleVrKey = 0 Then ToggleVrModifiers = 0
+        If LaunchMode <> "normal" Then Throw New IOException("Choose Normal launch.")
+        If VrFieldOfView < MinimumFieldOfView(VrHelmetView) OrElse VrFieldOfView > 100 Then
+            Throw New IOException(If(VrHelmetView, "Choose a VR field of view from " & MinimumHelmetFieldOfView & "% to 100% for Helmet view.",
+                                     "Choose a VR field of view from " & MinimumVrFieldOfView & "% to 100%, or tick Helmet view to go down to " & MinimumHelmetFieldOfView & "%."))
+        End If
+    End Sub
+
+    Public Shared Function Load(context As InstallContext) As LauncherSettings
+        If Not File.Exists(context.PreferencesPath) Then Return New LauncherSettings With {.SteamRuntimeManifest = Discovery.SteamRuntime(), .VdxrRuntimeManifest = Discovery.VdxrRuntime()}
+        Dim value = SafeFiles.ReadJson(Of LauncherSettings)(context.PreferencesPath)
+        value.Validate()
+        If String.IsNullOrWhiteSpace(value.VdxrRuntimeManifest) Then value.VdxrRuntimeManifest = Discovery.VdxrRuntime()
+        Return value
+    End Function
+
+    Public Sub Save(context As InstallContext)
+        Validate() : SafeFiles.SaveJson(context.PreferencesPath, Me)
+    End Sub
+End Class
+
+Public Module Discovery
+    Public Const SteamFolderName As String = "F1 2020"
+
+    Public Function VdxrRuntime() As String
+        Return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Virtual Desktop Streamer", "OpenXR", "virtualdesktop-openxr.json")
+    End Function
+
+    Public Function SteamLibraries() As IEnumerable(Of String)
+        Dim roots As New List(Of String)
+        Try
+            Using key = Registry.CurrentUser.OpenSubKey("Software\Valve\Steam")
+                Dim path = TryCast(key?.GetValue("SteamPath"), String)
+                If Not String.IsNullOrWhiteSpace(path) Then roots.Add(path.Replace("/", "\"))
+            End Using
+        Catch ex As Exception When TypeOf ex Is Security.SecurityException OrElse TypeOf ex Is UnauthorizedAccessException
+            ' Discovery is optional; default install and manual selection remain available.
+        End Try
+        roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"))
+        For Each root In roots.ToArray()
+            Dim libraries = Path.Combine(root, "steamapps", "libraryfolders.vdf")
+            Try
+                If File.Exists(libraries) Then
+                    For Each match As Match In Regex.Matches(File.ReadAllText(libraries), """path""\s+""([^""]+)""")
+                        roots.Add(match.Groups(1).Value.Replace("\\", "\"))
+                    Next
+                End If
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                ' A protected library listing must not prevent selecting a game manually.
+            End Try
+        Next
+        Return roots.Distinct(StringComparer.OrdinalIgnoreCase)
+    End Function
+
+    ' Setup installs the launcher in an F12020VR subfolder of the game; a portable
+    ' copy may also sit in the game folder itself.
+    Public Function GameFolderNear(folder As String) As String
+        Dim own = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))
+        For Each candidate In {own, Path.GetDirectoryName(own)}
+            If candidate IsNot Nothing AndAlso File.Exists(Path.Combine(candidate, InstallContext.ExecutableName)) Then Return candidate
+        Next
+        Return Nothing
+    End Function
+
+    Public Function GamePath() As String
+        Dim near = GameFolderNear(AppContext.BaseDirectory)
+        If near IsNot Nothing Then Return near
+        For Each root In SteamLibraries()
+            Dim candidate = Path.Combine(root, "steamapps", "common", SteamFolderName)
+            If File.Exists(Path.Combine(candidate, InstallContext.ExecutableName)) Then Return candidate
+        Next
+        Return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam", "steamapps", "common", SteamFolderName)
+    End Function
+
+    Public Function SteamRuntime() As String
+        For Each root In SteamLibraries()
+            Dim candidate = Path.Combine(root, "steamapps", "common", "SteamVR", "steamxr_win64.json")
+            If File.Exists(candidate) Then Return candidate
+        Next
+        Return ""
+    End Function
+End Module
