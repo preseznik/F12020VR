@@ -38,7 +38,7 @@ std::string Version(XrVersion value) {
     return std::to_string(XR_VERSION_MAJOR(value)) + "." + std::to_string(XR_VERSION_MINOR(value)) + "." + std::to_string(XR_VERSION_PATCH(value));
 }
 void Failure(const std::string& operation, XrResult code, const std::string& detail) {
-    std::cout << "{\"schema\":1,\"success\":false,\"architecture\":\"x86\",\"stereo\":false,\"sessionCreated\":false,\"operation\":"
+    std::cout << "{\"schema\":1,\"success\":false,\"architecture\":\"x64\",\"stereo\":false,\"sessionCreated\":false,\"operation\":"
               << Json(operation) << ",\"xrResult\":" << code << ",\"error\":" << Json(detail) << "}\n";
 }
 }
@@ -92,7 +92,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(xrEnumerateViewConfigurationViews(instance.value, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, count, &count, views.data()), "enumerateStereoViews");
         if(count != 2) throw std::runtime_error("Runtime changed its primary stereo view count");
 
-        std::cout << "{\"schema\":1,\"success\":true,\"architecture\":\"x86\",\"stereo\":false,\"sessionCreated\":false,\"runtimeName\":"
+        std::cout << "{\"schema\":1,\"success\":true,\"architecture\":\"x64\",\"stereo\":false,\"sessionCreated\":false,\"runtimeName\":"
                   << Json(properties.runtimeName) << ",\"runtimeVersion\":" << Json(Version(properties.runtimeVersion))
                   << ",\"systemName\":" << Json(systemProperties.systemName)
                   << ",\"orientationTracking\":" << (systemProperties.trackingProperties.orientationTracking ? "true" : "false")

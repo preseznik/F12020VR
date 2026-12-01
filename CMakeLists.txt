@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
-project(F12020VR LANGUAGES C CXX)
+project(F12020VR LANGUAGES C CXX ASM_MASM)
 
-# Bootstrapped from DIRT3VR (docs/source-baseline.md), which builds Win32. F1_2020.exe is x64:
-# the x64 port (ProJict 6616f74d) replaces this guard, the export forwarders and the runtime paths.
-if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-  message(FATAL_ERROR "F12020VR native components still build as DIRT3VR's Win32 baseline (configure with -A Win32) until the x64 port")
+# F1_2020.exe is x64, so every native component is (ProJict 6616f74d; DIRT3VR built Win32).
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "F12020VR native components require MSVC x64 (an x64 Native Tools environment, or -A x64)")
 endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +20,7 @@ add_subdirectory(.deps/OpenXR-SDK EXCLUDE_FROM_ALL)
 set_property(TARGET openxr_loader PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/generate_exports.py"
-  "$ENV{WINDIR}/SysWOW64/d3d11.dll" "${CMAKE_BINARY_DIR}"
+  "$ENV{WINDIR}/System32/d3d11.dll" "${CMAKE_BINARY_DIR}"
   COMMAND_ERROR_IS_FATAL ANY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/generate_exports.py)
 
@@ -32,10 +31,11 @@ set(F12020VR_VR_SOURCES src/xr_runtime.cpp src/texture_presenter.cpp src/seat_pa
 
 function(add_proxy target)
   add_library(${target} SHARED src/proxy.cpp src/diagnostics.cpp src/screenshot.cpp ${F12020VR_VR_SOURCES}
-    "${CMAKE_BINARY_DIR}/exports.def")
+    "${CMAKE_BINARY_DIR}/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/exports.def")
   target_include_directories(${target} PRIVATE src "${CMAKE_BINARY_DIR}")
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11)
-  target_compile_options(${target} PRIVATE /W4 /EHsc)
+  # C++ only: ml64 rejects /EHsc and /W4 for the generated forwarders.
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
   # GDI+ draws only the seat menu panel; it loads when the panel is first drawn.
   target_link_libraries(${target} PRIVATE minhook bcrypt openxr_loader d3dcompiler.lib gdiplus.lib delayimp.lib dxguid.lib pdh.lib)
   target_link_options(${target} PRIVATE /DELAYLOAD:gdiplus.dll)
@@ -105,5 +105,5 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_test(NAME proxy_fixture_observation COMMAND proxy_test "$<TARGET_FILE:proxy_fixture>" observe)
   add_test(NAME proxy_diagnostics_disabled COMMAND proxy_test "$<TARGET_FILE:proxy_fixture>" disabled)
   add_test(NAME runtime_probe_failure_json COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/native/runtime_probe_test.py" "$<TARGET_FILE:runtime_probe>")
-  add_test(NAME export_generator COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/native/export_generator_test.py" "${CMAKE_SOURCE_DIR}/tools/generate_exports.py" "$ENV{WINDIR}/SysWOW64/d3d11.dll")
+  add_test(NAME export_generator COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/native/export_generator_test.py" "${CMAKE_SOURCE_DIR}/tools/generate_exports.py" "$ENV{WINDIR}/System32/d3d11.dll" "$ENV{WINDIR}/SysWOW64/d3d11.dll")
 endif()

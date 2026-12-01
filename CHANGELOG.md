@@ -6,5 +6,5 @@
   DirectX 11) and starts the unmodified game. No VR yet.
 - Launcher: game folder, VR runtime choice (64-bit OpenXR runtimes) with a runtime check, diagnostic
   logging, collapsible sections that remember their state.
-- Native: a pass-through `d3d11.dll` with diagnostics for the supported executable only (still DiRT3VR's
-  32-bit build until the x64 port, so it cannot load into F1 2020 yet).
+- Native: an x64 pass-through `d3d11.dll` with diagnostics for the supported executable only; it loads
+  into F1 2020 and changes nothing in the game.

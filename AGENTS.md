@@ -17,8 +17,8 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `docs/source-baseline.md`. Never carry another game's RVAs, offsets, shader hashes or exe hashes.
 - Game knowledge is RVAs pinned to the exe SHA-256, with the original bytes checked before every hook or
   patch. Static findings go in `docs/research` with reproducible evidence.
-- Native code is x64 (after ProJict 6616f74d): one calling convention, no inline asm, `uintptr_t` for
-  pointers, 64-bit OpenXR runtimes.
+- Native code is x64: one calling convention, no inline asm (the d3d11 export forwarders are generated
+  MASM, `tools/generate_exports.py`), `uintptr_t` for pointers, 64-bit OpenXR runtimes.
 - Diagnostics must never change the result of a game API call; failures keep pass-through.
 - Every game file a session changes is journaled and restored (DIRT3VR's Recovery design).
 - Launcher sections are created with `LauncherLayout.Section` (collapsible, remembered).
