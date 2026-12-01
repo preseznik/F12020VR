@@ -10,9 +10,9 @@ Public Class AboutForm
     Private ReadOnly instructions As InstructionsView
 
     Public Shared ReadOnly Topics As IReadOnlyList(Of HelpTopic) = {
-        New HelpTopic("Getting started", "F12020VR runs the Steam version of F1 2020 (DirectX 11) with VR support. Keep the launcher in the F12020VR folder that Setup created inside the F1 2020 folder." & Environment.NewLine & Environment.NewLine &
+        New HelpTopic("Getting started", "F12020VR runs the Steam version of F1 2020 (DirectX 12) with VR support. Keep the launcher in the F12020VR folder that Setup created inside the F1 2020 folder." & Environment.NewLine & Environment.NewLine &
             "Launch starts the unmodified game. Launch VR checks your VR runtime and headset, puts F12020VR's files in place for this one session, starts F1 2020 in a window and restores the original files as soon as the game closes."),
-        New HelpTopic("What this build does", "This is an early build. Launch VR shows the whole game on a large screen in front of you in the headset: menus, videos and races, as on the monitor. The screen stays where it is when you turn your head; press F10 (or your recenter key) to bring it in front of you again." & Environment.NewLine & Environment.NewLine &
+        New HelpTopic("What this build does", "This is an early build. F12020VR now runs F1 2020's DirectX 12 version, which loads races with current NVIDIA drivers (the DirectX 11 one stops while loading a track). Launch VR starts it with F12020VR loaded; the game keeps running when its window is not in focus. The headset picture for DirectX 12 follows in the next builds." & Environment.NewLine & Environment.NewLine &
             "The cockpit in 3D with head tracking comes in the next builds. Use the game's keyboard, controller or wheel as usual."),
         New HelpTopic("Restoring files", "During a VR session F12020VR changes two files: it places its d3d11.dll in the F1 2020 folder and switches the game to a window in hardware_settings_config.xml. Both are recorded before they change." & Environment.NewLine & Environment.NewLine &
             "When the game closes they are put back. If the PC or the launcher stopped during a session, the launcher restores them the next time it opens, or choose Restore original files. Settings you changed in the game during the session are kept."),
@@ -46,7 +46,7 @@ Public Class AboutForm
         Dim revision = BuildInfo.FullVersion.Split("+"c).Skip(1).FirstOrDefault()
         AddText(column, "Version " & BuildInfo.Version & " — " & BuildInfo.Channel & Environment.NewLine & "Build: " & If(revision Is Nothing, "local", revision.Substring(0, Math.Min(12, revision.Length))) & If(BuildInfo.BuildDate = "", "", " — " & BuildInfo.BuildDate)).Name = "BuildVersion"
         AddText(column, "Developed by Bohloney", 11, True)
-        AddText(column, "VR with head tracking for F1 2020 (Steam, DirectX 11, version 1.0.75.9689). F12020VR is a fan project and is not affiliated with Codemasters, Electronic Arts or Formula One.")
+        AddText(column, "VR with head tracking for F1 2020 (Steam, DirectX 12, version 1.0.75.9689). F12020VR is a fan project and is not affiliated with Codemasters, Electronic Arts or Formula One.")
         Dim links As New FlowLayoutPanel With {.AutoSize = True}
         Link(links, "Instructions", Sub() ShowInstructions())
         Link(links, "Open README", Sub() OpenReadme())

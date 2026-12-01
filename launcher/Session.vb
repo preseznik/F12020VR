@@ -3,8 +3,10 @@ Imports System.Threading
 Public Module Session
     ' Adapted from DIRT3VR launcher/Session.vb (0bb2fdf). F1 2020 accepts this direct start with SteamAppId set
     ' (2026-12-01 runs); Steam must be running.
-    Public Function DesktopStartInfo(context As InstallContext) As ProcessStartInfo
-        Dim start As New ProcessStartInfo(Path.Combine(context.GameRoot, InstallContext.ExecutableName)) With {.UseShellExecute = False, .WorkingDirectory = context.GameRoot}
+    ' The DX12 executable unless told otherwise: the DX11 renderer loses its device loading a track with current NVIDIA
+    ' drivers (ProJict b7916be0), so F1 2020 starts in DX12 for play and VR; DX11 only for the camera research.
+    Public Function DesktopStartInfo(context As InstallContext, Optional executable As String = InstallContext.Dx12ExecutableName) As ProcessStartInfo
+        Dim start As New ProcessStartInfo(Path.Combine(context.GameRoot, executable)) With {.UseShellExecute = False, .WorkingDirectory = context.GameRoot}
         For Each key In start.Environment.Keys.Where(Function(k) k.StartsWith("F12020VR_", StringComparison.OrdinalIgnoreCase)).ToArray()
             start.Environment.Remove(key)
         Next
@@ -20,8 +22,11 @@ Public Module Session
         context.RequireClosed() : context.ValidateGame()
         Dim files As New SessionFiles(context)
         If files.Pending Then Throw New IOException("Files from a VR session have not been restored yet. Choose Restore original files first.")
-        files.RequireProxySlot(Package.ProxyHashes(context))
-        If File.Exists(files.ProxyPath) Then Throw New IOException("F12020VR's proxy is still in the game folder. Choose Restore original files first.")
+        For Each name In SessionFiles.ProxyNames
+            If File.Exists(files.ProxyPathFor(name)) AndAlso Package.ProxyHashes(context).Contains(SafeFiles.Hash(files.ProxyPathFor(name))) Then
+                Throw New IOException("F12020VR's proxy is still in the game folder. Choose Restore original files first.")
+            End If
+        Next
         settings.Save(context)
         Dim game = Process.Start(DesktopStartInfo(context))
         Try
@@ -114,6 +119,23 @@ Public Class VrSessionOptions
     Public Property RuntimeManifest As String = ""
     Public Property WindowWidth As Integer
     Public Property WindowHeight As Integer
+    ' Lab runs: head-tracked stereo for the main view (ProJict 67f01b81), still experimental.
+    Public Property Stereo As Boolean
+    ' Lab runs: the stock DX12 executable with the session's journaled files but no proxy and no headset, for
+    ' comparing the two renderers (ProJict b7916be0).
+    Public Property LabDx12 As Boolean
+    ' Lab runs: extra graphics settings for this session only, journaled and restored like the display.
+    Public Property GraphicsChanges As New List(Of GraphicsChange)
+    ' Lab runs in the background: the game hands the foreground back to the window that had it (F12020VR_LAB_BACKGROUND).
+    Public Property Background As Boolean
+    ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
+    Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
+    Public Property BenchmarkCamera As String = ""
+    Public Property BenchmarkTrack As String = "melbourne"
+    Public Property BenchmarkWeather As String = "clear"
+    Public Property BenchmarkCars As Integer = 20
+    Public Property BenchmarkLaps As Integer = 1
+    Public Property BenchmarkHardwareSettings As Boolean = True
 End Class
 
 ' One VR session, owned by a separate F12020VR.exe --launch process (DiRT2VR's design, 05d3cf9): it checks the
@@ -164,9 +186,12 @@ Public Class VrSession
     ' Restores whatever an interrupted session left, through the file worker for the game folder.
     Public Shared Sub Restore(context As InstallContext)
         Dim files As New SessionFiles(context)
-        Dim expected = ""
-        If files.Pending Then expected = SafeFiles.ReadJson(Of SessionJournal)(files.JournalPath).ProxyHash
-        files.Recover(Sub() Worker.Invoke(context, "remove-proxy", expectedHash:=expected))
+        Dim expected = "", name = SessionFiles.Dx12Proxy
+        If files.Pending Then
+            Dim journal = SafeFiles.ReadJson(Of SessionJournal)(files.JournalPath)
+            expected = journal.ProxyHash : name = journal.ProxyName
+        End If
+        files.Recover(Sub() Worker.Invoke(context, "remove-proxy", expectedHash:=expected, proxyName:=name))
     End Sub
 
     Private Sub Report(state As String, message As String, Optional failure As Exception = Nothing)
@@ -199,6 +224,10 @@ Public Class VrSession
                 Restore(context)
             End If
             Dim settings = LauncherSettings.Load(context)
+            If options.LabDx12 Then
+                RunStockDx12(files, settings)
+                Return
+            End If
             If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
             If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
             settings.Validate()
@@ -214,18 +243,29 @@ Public Class VrSession
                 "launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "game=" & context.GameRoot, "runtime=" & runtime.Mode & " " & runtime.ManifestPath,
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
-                "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), "")})
+                "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
+                "stereo=" & If(options.Stereo, "1", "0"),
+                "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
+                "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
-            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight),
-                          Sub() Worker.Invoke(context, "install-proxy", payload:=payload))
-            Dim start = Session.DesktopStartInfo(context)
+            Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
+            ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
+            Dim proxyName = Package.ProxyName(payload)
+            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight, options.Stereo).Concat(options.GraphicsChanges).ToList(),
+                          Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
+            Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
+            ' The game keeps running without focus: the headset software, alt+tab or a lab run in the background.
+            start.Environment("F12020VR_BACKGROUND_PLAY") = "1"
+            If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
             start.Environment("F12020VR_LOG_DIR") = logFolder
             start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath
             ' The seated screen's recenter key ("key modifiers") and whether recentering also levels pitch and roll.
             start.Environment("F12020VR_RECENTER_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.RecenterKey, settings.RecenterModifiers)
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
+            If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
+            If options.Stereo Then start.Environment("F12020VR_STEREO") = "1"
             VrApiLayers.Configure(start, layers)
             If options.Research Then
                 For Each pair In options.ResearchEnvironment
@@ -259,6 +299,30 @@ Public Class VrSession
             Report("Failed", message, ex)
             Throw New IOException(message, ex)
         End Try
+    End Sub
+
+    ' The stock DX12 executable, windowed, optionally straight into the lab benchmark; the same journal and restore.
+    Private Sub RunStockDx12(files As SessionFiles, settings As LauncherSettings)
+        Dim executable = Path.Combine(context.GameRoot, InstallContext.Dx12ExecutableName)
+        SafeFiles.NoLinks(executable)
+        If Not File.Exists(executable) OrElse SafeFiles.Hash(executable) <> InstallContext.Dx12Hash Then Throw New IOException("F1_2020_dx12.exe is missing or not the supported version.")
+        If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
+        status.LogFolder = CreateLogFolder()
+        File.WriteAllLines(Path.Combine(status.LogFolder, "session.txt"), {"lab=stock-dx12", "game=" & context.GameRoot,
+            "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "benchmark=" & options.BenchmarkCamera & " " & options.BenchmarkTrack})
+        Progress("Preparing game files…")
+        Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
+        files.Prepare("", Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight).Concat(options.GraphicsChanges).ToList(), Sub()
+                                                                                                                                                                            End Sub, benchmark)
+        Dim start = Session.DesktopStartInfo(context)
+        start.FileName = executable
+        If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
+        Progress("Starting F1 2020 (DirectX 12)…")
+        WaitForGame(start)
+        Progress("Restoring original files…", "Restoring")
+        If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
+        Restore(context)
+        Report("Ready", "The DX12 lab session ended and the original files were restored.")
     End Sub
 
     Private Function CreateLogFolder() As String
@@ -306,7 +370,7 @@ Public Class VrSession
     End Sub
 
     Private Shared Sub CloseGame(kill As Boolean)
-        For Each game In Process.GetProcessesByName("F1_2020")
+        For Each game In Process.GetProcessesByName("F1_2020").Concat(Process.GetProcessesByName("F1_2020_dx12"))
             Using game
                 Try
                     If kill Then game.Kill(True) Else game.CloseMainWindow()

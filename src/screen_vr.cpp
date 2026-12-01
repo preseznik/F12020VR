@@ -2,6 +2,7 @@
 // path (BeginScreenFrame, the presenter's copy into image zero, SubmitScreen), the recenter key and the stop on any
 // failure. DiRT 3's camera, HUD, intro and seat code is not used: nothing here reads or writes game memory.
 #include "screen_vr.h"
+#include "cockpit_vr.h"
 #include "frame_timing.h"
 #include "recenter_shortcut.h"
 #include "texture_presenter.h"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -72,6 +74,11 @@ struct ScreenState {
     uint64_t sequence{};
     unsigned waits{};
     bool attempted{},stopped{},rendering{};
+    // Stereo (cockpit_vr.h): one headset frame per pair of game frames, left eye first.
+    bool stereo{};
+    std::optional<XrRuntime::Frame> pair;
+    unsigned expectEye{};
+    uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
 };
 ScreenState* State() {
     static auto* state=new ScreenState; // Never destroyed: no XR teardown under the loader lock at exit.
@@ -91,7 +98,65 @@ void Stop(ScreenState& state,const char* reason) noexcept {
         }
     } catch(...) { }
     try { frametiming::Stop(); } catch(...) { }
+    cockpit::Withdraw(); state.pair.reset();
     state.presenter.Reset(); state.xr.Shutdown(); state.device.Reset();
+}
+
+void PublishEye(ScreenState& state,unsigned eye) {
+    const auto& views=state.pair->Views();
+    cockpit::EyeRequest request;
+    request.id=++state.nextId; request.eye=eye;
+    request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
+    cockpit::Publish(request);
+    state.expectEye=eye; state.expectId=request.id;
+}
+
+// One stereo Present. The image just rendered belongs to the eye the main view's camera used; it goes to that eye's
+// image when it is the eye this pair expects. After the right eye the pair is submitted with the poses the game
+// rendered, and the next pair begins (waiting for the headset's frame), publishing its left eye for the next game
+// frame. Returns false when this Present is not part of a stereo pair: the caller shows it on the virtual screen.
+bool StereoPresent(ScreenState& state,ID3D11Texture2D* back) {
+    uint64_t id{}; unsigned eye{};
+    const bool seen=cockpit::TakeSeen();
+    const bool rendered=cockpit::TakeUsed(id,eye);
+    if(state.pair) {
+        if(rendered && id==state.expectId && eye==state.expectEye) {
+            auto image=state.pair->AcquireEye(eye);
+            if(!image || !state.presenter.Draw(back,image.Target(),image.Width(),image.Height()) || !image.Complete()) {
+                state.pair.reset(); cockpit::Withdraw(); Stop(state,"stereo-eye-incomplete"); return true;
+            }
+            if(eye==0) { PublishEye(state,1); return true; }
+            const bool submitted=state.pair->Submit();
+            state.pair.reset();
+            if(!submitted) { cockpit::Withdraw(); Stop(state,"stereo-pair-incomplete"); return true; }
+            frametiming::Submitted(true);
+            ++state.pairs;
+            if(auto log=logger.load(); log && (state.pairs<=3 || state.pairs%300==0))
+                log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
+                    static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
+        } else {
+            // The main view rendered another eye or not at all: never show half a pair.
+            state.pair.reset(); cockpit::Withdraw(); ++state.dropped;
+            if(auto log=logger.load(); log && state.dropped<=8)
+                log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
+                    static_cast<unsigned long long>(state.expectId),eye,state.expectEye);
+            if(!seen) { ++state.fallbacks; return false; }
+        }
+    } else if(!seen) {
+        ++state.fallbacks; // No main view (menus, loading): the virtual screen until it returns.
+        return false;
+    }
+    const auto waitStarted=frametiming::Now();
+    auto frame=state.xr.BeginFrame(++state.sequence);
+    frametiming::Wait(waitStarted,state.xr.DisplayPeriod());
+    if(!frame) {
+        if(state.xr.Exiting()) Stop(state,"runtime-unavailable");
+        return false; // Not centred yet: the screen path waits too.
+    }
+    state.pair.emplace(std::move(frame));
+    PublishEye(state,0);
+    // This Present's image was rendered before the pair began, without an eye: the headset keeps its last frame.
+    return true;
 }
 
 bool GameWindow(IDXGISwapChain* chain) {
@@ -125,6 +190,8 @@ bool Prepare(ScreenState& state,ID3D11Texture2D* back) {
     Configure(state);
     if(!state.presenter.Initialize(device.Get()) || !state.xr.Initialize(device.Get(),1.f)) { Stop(state,"initialization"); return false; }
     state.device=device;
+    state.stereo=cockpit::Requested();
+    if(state.stereo) RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
     const auto folder=EnvironmentPath(L"F12020VR_LOG_DIR");
     const auto eyes=state.xr.EyeDimensions();
     const bool timing=!folder.empty() && frametiming::Start(device.Get(),folder,eyes[0],eyes[1],100);
@@ -174,6 +241,10 @@ void BeforePresent(IDXGISwapChain* chain,Logger log) noexcept {
         if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !Prepare(state,back.Get())) return;
         PollRecenter(state);
         D3D11_TEXTURE2D_DESC desc{}; back->GetDesc(&desc);
+        if(state.stereo) {
+            cockpit::SetSceneAspect(float(desc.Width)/float(desc.Height));
+            if(StereoPresent(state,back.Get()) || state.stopped) return;
+        }
         const auto waitStarted=frametiming::Now();
         auto frame=state.xr.BeginScreenFrame(++state.sequence);
         frametiming::Wait(waitStarted,state.xr.DisplayPeriod());

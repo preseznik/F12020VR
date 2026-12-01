@@ -23,11 +23,16 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/gener
   "$ENV{WINDIR}/System32/d3d11.dll" "${CMAKE_BINARY_DIR}"
   COMMAND_ERROR_IS_FATAL ANY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/generate_exports.py)
+# The DX12 proxy's forwarders (F1_2020_dx12.exe imports dxgi.dll; the VR target since 2026-12-01).
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/generate_exports.py"
+  "$ENV{WINDIR}/System32/dxgi.dll" "${CMAKE_BINARY_DIR}/dxgi"
+  COMMAND_ERROR_IS_FATAL ANY)
 
 # The game-independent VR pieces are built in now; F1 2020's engine hooks join them only after
 # their research pins them to the supported executable (docs/research).
 set(F12020VR_VR_SOURCES src/xr_runtime.cpp src/texture_presenter.cpp src/seat_panel.cpp
-  src/frame_timing.cpp src/gpu_usage.cpp src/performance_display.cpp src/screen_vr.cpp)
+  src/frame_timing.cpp src/gpu_usage.cpp src/performance_display.cpp src/screen_vr.cpp src/cockpit_vr.cpp
+  src/game_hooks_x64.asm)
 
 function(add_proxy target)
   add_library(${target} SHARED src/proxy.cpp src/diagnostics.cpp src/screenshot.cpp ${F12020VR_VR_SOURCES}
@@ -43,9 +48,20 @@ endfunction()
 add_proxy(d3d11)
 # Research-only proxy for bounded desktop diagnostics; never packaged.
 add_proxy(d3d11_research)
-target_sources(d3d11_research PRIVATE src/research_patch.cpp src/research_observer_x64.asm)
+target_sources(d3d11_research PRIVATE src/research_patch.cpp src/research_observer_x64.asm src/research_calls_x64.asm)
 target_compile_definitions(d3d11_research PRIVATE F12020VR_RESEARCH_PATCHES)
 set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/research" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research")
+
+# The DX12 proxy: dxgi.dll beside F1_2020_dx12.exe. Built into bin/dx12 so that the test programs in bin keep
+# loading the system dxgi.dll.
+add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
+  "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
+target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
+target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt dxguid.lib)
+set_target_properties(f12020vr_dxgi PROPERTIES OUTPUT_NAME dxgi RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/dx12" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12")
 
 add_executable(runtime_probe src/runtime_probe.cpp)
 set_target_properties(runtime_probe PROPERTIES OUTPUT_NAME "F12020VR.RuntimeProbe")
@@ -76,6 +92,7 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_unit_test(hud_placement_test hud_placement_settings)
   add_unit_test(seat_menu_test seat_menu_channel)
   add_unit_test(xr_math_test xr_pose_projection_math)
+  add_unit_test(eye_camera_test eye_camera_math)
   add_unit_test(screenshot_test screenshot_format src/screenshot.cpp)
   add_unit_test(seat_panel_test seat_panel_image src/seat_panel.cpp)
   target_link_libraries(seat_panel_test PRIVATE d3d11.lib gdiplus.lib)

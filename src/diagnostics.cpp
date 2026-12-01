@@ -5,6 +5,7 @@
 #include "screenshot.h"
 #include "frame_timing.h"
 #include "screen_vr.h"
+#include "cockpit_vr.h"
 #if defined(F12020VR_RESEARCH_PATCHES)
 #include "research_patch.h"
 #endif
@@ -191,6 +192,9 @@ HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT fla
     // The headset screen first, so that it shows the frame the monitor is about to show.
     try { if(GetState().vr && GetState().supported && Observed(chain) && !(flags & DXGI_PRESENT_TEST)) screenvr::BeforePresent(chain, Log); } catch(...) { }
     try { if(Observed(chain) && !(flags & DXGI_PRESENT_TEST)) screenshot::BeforePresent(chain, Log); } catch(...) { }
+#if defined(F12020VR_RESEARCH_PATCHES)
+    try { if(Observed(chain) && !(flags & DXGI_PRESENT_TEST)) research::BeforePresent(); } catch(...) { }
+#endif
     const auto presentStarted = frametiming::Now();
     const HRESULT result = realPresent(chain, interval, flags);
     // VR performance summary: ignored unless the render thread started one.
@@ -202,7 +206,12 @@ HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT fla
 #if defined(F12020VR_RESEARCH_PATCHES)
         research::Tick(Log);
 #endif
-        if(FAILED(result)) ++state.failedPresents;
+        if(FAILED(result) && ++state.failedPresents == 1) {
+            // Why the device went (ProJict b7916be0): reading the reason leaves the result as it is.
+            ComPtr<ID3D11Device> device;
+            if(SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&device))))
+                Log("Present failed result=0x%08lx device_removed_reason=0x%08lx", result, static_cast<unsigned long>(device->GetDeviceRemovedReason()));
+        }
         LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
         double elapsed{};
         {
@@ -290,8 +299,20 @@ void ObserveCreation(HRESULT result, ID3D11Device* device, IDXGISwapChain* chain
                     unsigned(device->GetFeatureLevel()), desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart,
                     static_cast<unsigned long long>(desc.DedicatedVideoMemory));
             ObserveFactory(device);
+#if defined(F12020VR_RESEARCH_PATCHES)
+            if(state.supported) research::ObserveDebugDevice(device, Log);
+            if(state.supported && chain) research::InstallCallRecorder(device, Log);
+#endif
         }
         if(chain) Attach(chain);
+        // Head-tracked stereo for the main view: only for the supported executable in a VR session.
+        if(state.vr && state.supported && cockpit::Requested()) {
+#if defined(F12020VR_RESEARCH_PATCHES)
+            cockpit::Install(Log, research::CameraObserver());
+#else
+            cockpit::Install(Log);
+#endif
+        }
     } catch(...) { Log("Observer failed; D3D11 call result preserved"); }
 }
 void ReadStatus(F12020VRStatus& result) noexcept {

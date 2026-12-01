@@ -13,6 +13,9 @@ Public Class GraphicsChange
     ' Nothing when the attribute was absent before the session.
     Public Property Original As String
     Public Property Applied As String = ""
+    ' Left as it is during the session, but its original always comes back: the game writes it because of the session
+    ' (the window position of a windowed session), never because the player changed it.
+    Public Property Keep As Boolean
 End Class
 
 Public Class SessionJournal
@@ -20,12 +23,16 @@ Public Class SessionJournal
     Public Property Id As String = Guid.NewGuid().ToString("N")
     Public Property GameRoot As String = ""
     Public Property CreatedUtc As DateTime = DateTime.UtcNow
-    ' The proxy the session placed; recovery removes only a file with this hash.
+    ' The proxy the session placed; recovery removes only a file with this hash. Its file name: dxgi.dll for the DX12
+    ' executable (VR since 2026-12-01), d3d11.dll for the DX11 one (research sessions, and journals written before).
     Public Property ProxyHash As String = ""
+    Public Property ProxyName As String = "d3d11.dll"
     Public Property GraphicsOriginalHash As String = ""
     Public Property GraphicsAppliedHash As String = ""
     Public Property GraphicsReadOnly As Boolean
     Public Property GraphicsChanges As New List(Of GraphicsChange)
+    ' Lab sessions only: the benchmark file the session created in the game's benchmark folder (absent before).
+    Public Property LabFileHash As String = ""
 End Class
 
 ' Recovery restored what it could; these files changed outside F12020VR and were left as they are.
@@ -95,9 +102,19 @@ Public Class SessionFiles
         graphicsBackup = Path.Combine(Folder, "hardware_settings_config.original.xml")
     End Sub
 
+    ' The proxies a session can place: the DX12 executable imports dxgi.dll, the DX11 one loads d3d11.dll.
+    Public Shared ReadOnly ProxyNames As String() = {"dxgi.dll", "d3d11.dll"}
+    Public Const Dx12Proxy As String = "dxgi.dll"
+
+    Public Function ProxyPathFor(name As String) As String
+        If Not ProxyNames.Contains(name) Then Throw New IOException("Unknown proxy file name.")
+        Return Path.Combine(context.GameRoot, name)
+    End Function
+
+    ' The DX12 proxy, the one Launch VR places.
     Public ReadOnly Property ProxyPath As String
         Get
-            Return Path.Combine(context.GameRoot, "d3d11.dll")
+            Return ProxyPathFor(Dx12Proxy)
         End Get
     End Property
 
@@ -107,33 +124,70 @@ Public Class SessionFiles
         End Get
     End Property
 
+    ' F1 2020 reads -benchmark files from <game>\benchmark only ("benchmark/%s" in F1_2020.exe), so a lab session that
+    ' drives straight into a race places one there for its length.
+    Public Const LabFileName As String = "f12020vr_lab.xml"
+    Public ReadOnly Property LabFilePath As String
+        Get
+            Return Path.Combine(context.GameRoot, "benchmark", LabFileName)
+        End Get
+    End Property
+
+    ' A lab benchmark: one track, the chosen onboard camera, looping until the session closes the game.
+    ' hardwareSettings: whether the file names hardware_settings_config.xml for the benchmark to load (the example does).
+    Public Shared Function LabBenchmark(camera As String, track As String, weather As String, cars As Integer, laps As Integer, Optional hardwareSettings As Boolean = True) As Byte()
+        Dim text = String.Format(Globalization.CultureInfo.InvariantCulture,
+            "<?xml version=""1.0"" standalone=""yes"" ?>" & vbLf &
+            "<!-- F12020VR lab session (removed when the session ends) -->" & vbLf &
+            "<config infinite_loop=""true""" & If(hardwareSettings, " hardware_settings=""hardware_settings_config.xml""", "") & " show_fps=""false"" >" & vbLf &
+            "  <track name=""{0}"" laps=""{1}"" weather=""{2}"" num_cars=""{3}"" camera_mode=""{4}"" driver=""sebastian_vettel"" grid_pos=""10"" />" & vbLf &
+            "</config>" & vbLf, track, laps, weather, cars, camera)
+        Return New UTF8Encoding(False).GetBytes(text)
+    End Function
+
     ' The display of a VR session: F1 2020 windowed at the chosen size, without VSync (the headset paces frames).
     ' displayMode 0 = windowed, 1 = fullscreen, 2 = windowed fullscreen (F1_2020.exe's telemetry formatter at 228353).
-    Public Shared Function VrDisplay(width As Integer, height As Integer) As IReadOnlyList(Of GraphicsChange)
+    Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False) As IReadOnlyList(Of GraphicsChange)
         Dim number = Function(value As Integer) value.ToString(Globalization.CultureInfo.InvariantCulture)
-        Return {Change("graphics_card/resolution", "displayMode", "0"), Change("graphics_card/resolution", "width", number(width)),
-                Change("graphics_card/resolution", "height", number(height)), Change("graphics_card/resolution", "vsync", "false")}
+        Dim changes As New List(Of GraphicsChange) From {Change("graphics_card/resolution", "displayMode", "0"), Change("graphics_card/resolution", "width", number(width)),
+                Change("graphics_card/resolution", "height", number(height)), Change("graphics_card/resolution", "vsync", "false"),
+                New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "x", .Keep = True},
+                New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "y", .Keep = True}}
+        If stereo Then
+            ' One eye per game frame: effects that carry the previous frame's camera (TAA, DLSS, checkerboard, motion blur)
+            ' would mix the eyes, and dynamic resolution would change each eye's sharpness (ProJict 56032356).
+            changes.AddRange({Change("antialiasing", "taa", "false"), Change("antialiasing", "dlss", "false"), Change("antialiasing", "checkerboard", "false"),
+                              Change("postprocess", "motionBlur", "false"), Change("dynamicresolution_enabled", "value", "false")})
+        End If
+        Return changes
     End Function
 
     Private Shared Function Change(element As String, attribute As String, value As String) As GraphicsChange
         Return New GraphicsChange With {.Element = element, .Attribute = attribute, .Applied = value}
     End Function
 
-    ' Another mod's d3d11.dll is never replaced. The package's own proxy can only be left by F12020VR itself
-    ' (Setup never installs it), so a session journals it like an absent file and removes it afterwards.
-    Public Sub RequireProxySlot(proxyHashes As IEnumerable(Of String))
-        SafeFiles.NoLinks(ProxyPath)
-        If File.Exists(ProxyPath) AndAlso Not proxyHashes.Contains(SafeFiles.Hash(ProxyPath)) Then
-            Throw New IOException("Another d3d11.dll is in the F1 2020 folder (" & ProxyPath & "), probably from another mod. F12020VR will not replace it: remove that mod with its own instructions first. No files were changed.")
+    ' Another mod's dxgi.dll or d3d11.dll (ReShade, for one) is never replaced. The package's own proxy can only be
+    ' left by F12020VR itself (Setup never installs it), so a session journals it like an absent file and removes it.
+    Public Sub RequireProxySlot(proxyHashes As IEnumerable(Of String), Optional proxyName As String = Dx12Proxy)
+        Dim target = ProxyPathFor(proxyName)
+        SafeFiles.NoLinks(target)
+        If File.Exists(target) AndAlso Not proxyHashes.Contains(SafeFiles.Hash(target)) Then
+            Throw New IOException("Another " & proxyName & " is in the F1 2020 folder (" & target & "), probably from another mod. F12020VR will not replace it: remove that mod with its own instructions first. No files were changed.")
         End If
     End Sub
 
     ' Writes the journal and the original settings before changing anything; installProxy (the file worker) then
     ' copies the proxy. Each step is checked so that a failure leaves only what recovery can put back.
-    Public Sub Prepare(proxyHash As String, proxyHashes As IEnumerable(Of String), changes As IReadOnlyList(Of GraphicsChange), installProxy As Action)
+    Public Sub Prepare(proxyHash As String, proxyHashes As IEnumerable(Of String), changes As IReadOnlyList(Of GraphicsChange), installProxy As Action,
+                       Optional labFile As Byte() = Nothing, Optional proxyName As String = Dx12Proxy)
         context.RequireClosed()
         If Pending Then Throw New IOException("Files from an earlier session have not been restored yet. Choose Restore original files first.")
-        RequireProxySlot(proxyHashes)
+        RequireProxySlot(proxyHashes, proxyName)
+        If labFile IsNot Nothing Then
+            SafeFiles.NoLinks(LabFilePath)
+            If File.Exists(LabFilePath) Then Throw New IOException("A lab benchmark file is already in the game folder (" & LabFilePath & "). Remove it first. No files were changed.")
+            If Not Directory.Exists(Path.GetDirectoryName(LabFilePath)) Then Throw New IOException("F1 2020's benchmark folder is missing. Verify the game files in Steam. No files were changed.")
+        End If
         SafeFiles.NoLinks(context.GraphicsPath)
         If Not File.Exists(context.GraphicsPath) Then Throw New IOException("Start F1 2020 normally once so that it creates its graphics settings, then launch VR again. No files were changed.")
         Dim original = File.ReadAllBytes(context.GraphicsPath)
@@ -143,12 +197,15 @@ Public Class SessionFiles
         Catch ex As XmlException
             Throw New IOException("F1 2020's graphics settings could not be read (" & context.GraphicsPath & "): " & ex.Message & " Start F1 2020 normally once so that it writes them again. No files were changed.", ex)
         End Try
-        Dim journal As New SessionJournal With {.GameRoot = context.GameRoot, .ProxyHash = proxyHash, .GraphicsReadOnly = SafeFiles.IsReadOnly(context.GraphicsPath), .GraphicsOriginalHash = SafeFiles.HashBytes(original)}
+        Dim journal As New SessionJournal With {.GameRoot = context.GameRoot, .ProxyHash = proxyHash, .ProxyName = proxyName, .GraphicsReadOnly = SafeFiles.IsReadOnly(context.GraphicsPath), .GraphicsOriginalHash = SafeFiles.HashBytes(original),
+                                                .LabFileHash = If(labFile Is Nothing, "", SafeFiles.HashBytes(labFile))}
         For Each item In changes
             Dim node = GraphicsXml.Find(document, item.Element)
+            If node Is Nothing AndAlso item.Keep Then Continue For ' Nothing to restore.
             If node Is Nothing Then Throw New IOException("F1 2020's graphics settings have no " & item.Element & " entry. Start F1 2020 normally once so that it writes them again. No files were changed.")
-            journal.GraphicsChanges.Add(New GraphicsChange With {.Element = item.Element, .Attribute = item.Attribute, .Original = If(node.HasAttribute(item.Attribute), node.GetAttribute(item.Attribute), Nothing), .Applied = item.Applied})
-            node.SetAttribute(item.Attribute, item.Applied)
+            Dim before = If(node.HasAttribute(item.Attribute), node.GetAttribute(item.Attribute), Nothing)
+            journal.GraphicsChanges.Add(New GraphicsChange With {.Element = item.Element, .Attribute = item.Attribute, .Original = before, .Applied = If(item.Keep, If(before, ""), item.Applied), .Keep = item.Keep})
+            If Not item.Keep Then node.SetAttribute(item.Attribute, item.Applied)
         Next
         Dim modified = GraphicsXml.Bytes(document, original)
         journal.GraphicsAppliedHash = SafeFiles.HashBytes(modified)
@@ -159,8 +216,12 @@ Public Class SessionFiles
         ' From here on, recovery owns both files.
         If SafeFiles.Hash(context.GraphicsPath) <> journal.GraphicsOriginalHash Then Throw New IOException("F1 2020's graphics settings changed while the session was being prepared.")
         SafeFiles.WriteAtomic(context.GraphicsPath, modified)
+        If labFile IsNot Nothing Then SafeFiles.WriteAtomic(LabFilePath, labFile)
+        ' An empty proxyHash: a lab session without the proxy (the stock DX12 executable never loads it).
+        If proxyHash = "" Then Return
         installProxy()
-        If Not File.Exists(ProxyPath) OrElse SafeFiles.Hash(ProxyPath) <> proxyHash Then Throw New IOException("The VR proxy could not be placed in the F1 2020 folder.")
+        Dim placed = ProxyPathFor(proxyName)
+        If Not File.Exists(placed) OrElse SafeFiles.Hash(placed) <> proxyHash Then Throw New IOException("The VR proxy could not be placed in the F1 2020 folder.")
     End Sub
 
     ' Puts back every file the journal names. removeProxy (the file worker) deletes the proxy, which is checked
@@ -176,9 +237,17 @@ Public Class SessionFiles
         End If
         If Not String.Equals(journal.GameRoot, context.GameRoot, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("The recovery journal belongs to another game folder (" & journal.GameRoot & "). It was kept.")
         Dim conflicts As New List(Of String)
-        SafeFiles.NoLinks(ProxyPath)
-        If File.Exists(ProxyPath) Then
-            If SafeFiles.Hash(ProxyPath) = journal.ProxyHash Then removeProxy() Else conflicts.Add(ProxyPath)
+        If Not ProxyNames.Contains(If(journal.ProxyName, "")) Then Throw New IOException("The recovery journal names an unknown proxy; it was kept in " & Folder & ".")
+        Dim placed = ProxyPathFor(journal.ProxyName)
+        SafeFiles.NoLinks(placed)
+        If File.Exists(placed) AndAlso journal.ProxyHash <> "" Then
+            If SafeFiles.Hash(placed) = journal.ProxyHash Then removeProxy() Else conflicts.Add(placed)
+        End If
+        If journal.LabFileHash <> "" Then
+            SafeFiles.NoLinks(LabFilePath)
+            If File.Exists(LabFilePath) Then
+                If SafeFiles.Hash(LabFilePath) = journal.LabFileHash Then File.Delete(LabFilePath) Else conflicts.Add(LabFilePath)
+            End If
         End If
         If journal.GraphicsOriginalHash <> "" Then
             SafeFiles.NoLinks(graphicsBackup) : SafeFiles.NoLinks(context.GraphicsPath)
@@ -202,7 +271,7 @@ Public Class SessionFiles
                     If document IsNot Nothing Then
                         For Each item In journal.GraphicsChanges
                             Dim node = GraphicsXml.Find(document, item.Element)
-                            If node IsNot Nothing AndAlso node.HasAttribute(item.Attribute) AndAlso node.GetAttribute(item.Attribute) = item.Applied Then
+                            If node IsNot Nothing AndAlso (item.Keep OrElse (node.HasAttribute(item.Attribute) AndAlso node.GetAttribute(item.Attribute) = item.Applied)) Then
                                 If item.Original Is Nothing Then node.RemoveAttribute(item.Attribute) Else node.SetAttribute(item.Attribute, item.Original)
                             End If
                         Next

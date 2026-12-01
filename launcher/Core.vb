@@ -130,12 +130,15 @@ Public Class InstallContext
 
     Public Const UnsupportedGame As String = "This F1_2020.exe is not supported: F12020VR needs the current Steam version of F1 2020 (version 1.0.75.9689, Steam build 6711724). Open F1 2020 in Steam → Properties → Installed Files → Verify integrity of game files, then try again. No game files were changed."
 
+    ' Both executables of Steam build 6711724: F1_2020_dx12.exe runs play and VR, F1_2020.exe (DX11) the camera research.
     Public Sub ValidateGame()
         SafeFiles.NoLinks(GameRoot)
-        Dim executable = Path.Combine(GameRoot, ExecutableName)
-        SafeFiles.NoLinks(executable)
-        If Not File.Exists(executable) Then Throw New IOException("F1_2020.exe was not found. Select the F1 2020 game folder.")
-        If SafeFiles.Hash(executable) <> SupportedHash Then Throw New IOException(UnsupportedGame)
+        For Each item In {(ExecutableName, SupportedHash), (Dx12ExecutableName, Dx12Hash)}
+            Dim executable = Path.Combine(GameRoot, item.Item1)
+            SafeFiles.NoLinks(executable)
+            If Not File.Exists(executable) Then Throw New IOException(item.Item1 & " was not found. Select the F1 2020 game folder.")
+            If SafeFiles.Hash(executable) <> item.Item2 Then Throw New IOException(UnsupportedGame.Replace("This F1_2020.exe", "This " & item.Item1))
+        Next
     End Sub
 
     ' The refusal names the processes it found. Both executables count: either one holds the game's files.

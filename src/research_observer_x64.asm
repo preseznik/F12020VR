@@ -8,8 +8,49 @@
 ; and returns straight to the game's caller. Windows x64 has no red zone, so the stack below rsp is free.
 EXTERN f12020vrRecordProjection:PROC
 EXTERN f12020vrRealProjection:QWORD
+EXTERN f12020vrRecordCameraCommand:PROC
+EXTERN f12020vrRealCameraCommand:QWORD
+
+; The same entry for every passive observer: save the registers a whole-program-optimised caller may rely on,
+; call the recorder with the original arguments (rcx, rdx, r8) and the caller's return address (r9), restore,
+; tail-jump into the original.
+OBSERVER_THUNK MACRO thunkName, recorder, original
+thunkName PROC FRAME
+    push rax
+    .pushreg rax
+    push rcx
+    .pushreg rcx
+    push rdx
+    .pushreg rdx
+    push r8
+    .pushreg r8
+    push r9
+    .pushreg r9
+    push r10
+    .pushreg r10
+    push r11
+    .pushreg r11
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov r9, qword ptr [rsp + 20h + 38h]
+    call recorder
+    add rsp, 20h
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    jmp qword ptr [original]
+thunkName ENDP
+ENDM
 
 .code
+; The set-camera command handler 148a2e0(handler, command, payload): see research_patch.cpp.
+OBSERVER_THUNK f12020vrCameraCommandThunk, f12020vrRecordCameraCommand, f12020vrRealCameraCommand
+
 f12020vrProjectionThunk PROC FRAME
     push rax
     .pushreg rax

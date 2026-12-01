@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Path "$stage/payload", "$stage/licenses/OpenXR" -F
 & dotnet publish "$root/launcher/F12020VR.vbproj" -c Release -o "$output/publish" --nologo "-p:ReleaseChannel=$Channel"
 if ($LASTEXITCODE) { throw 'Launcher publish failed.' }
 Copy-Item -LiteralPath "$output/publish/F12020VR.exe" -Destination $stage
-Copy-Item -LiteralPath "$root/build/native/bin/d3d11.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$stage/payload"
+Copy-Item -LiteralPath "$root/build/native/bin/dx12/dxgi.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$stage/payload"
 Copy-Item -LiteralPath "$root/README.md" -Destination $stage
 Copy-Item -LiteralPath "$root/.deps/minhook/LICENSE.txt" -Destination "$stage/licenses/MinHook.txt"
 Copy-Item -LiteralPath "$root/.deps/OpenXR-SDK/LICENSE" -Destination "$stage/licenses/OpenXR/LICENSE.txt"
@@ -23,7 +23,7 @@ $capabilities = @{
     stereoVerified = $false
     experimentalInteractive = $false
     runtimes = @('vdxr', 'steamvr', 'other', 'system')
-    milestone = 'Bootstrap: pass-through proxy with diagnostics; no VR yet'
+    milestone = 'DX12: F1_2020_dx12.exe with the dxgi.dll proxy and background play; headset picture next'
 }
 $jsonEncoding = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText("$stage/runtime-capabilities.json", ($capabilities | ConvertTo-Json -Depth 3), $jsonEncoding)

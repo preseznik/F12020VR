@@ -9,7 +9,9 @@ Imports System.Windows.Forms
 '   --discover, --check-install, --check-uninstall, --probe-runtime   for Setup and diagnostics
 ' Lab options of --launch: --stop-after <seconds>, --diagnostics, --window 1280x720, --runtime-manifest <json>
 ' (xr-sim, for one), --research and --research-env NAME=VALUE (F12020VR_RESEARCH_* only; development builds carry
-' the research proxy). The saved settings stay as they are.
+' the research proxy), --benchmark <camera> [--track melbourne --weather clear --cars 20 --laps 1] to drive straight
+' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others). The saved
+' settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
     Public Const CancelledLaunchExitCode As Integer = 1223
@@ -96,7 +98,7 @@ Public Module Program
     Private Function RunWorker(context As InstallContext, arguments As String()) As Integer
         Dim operation = Argument(arguments, "--worker", "")
         Try
-            Worker.Run(context, operation, Argument(arguments, "--payload", ""), Argument(arguments, "--expect", ""))
+            Worker.Run(context, operation, Argument(arguments, "--payload", ""), Argument(arguments, "--expect", ""), Argument(arguments, "--proxy-name", SessionFiles.Dx12Proxy))
             Return 0
         Catch ex As Exception
             Dim failure = WorkerFailure.FromException(operation, arguments.Contains("--worker-elevated"), ex)
@@ -115,12 +117,29 @@ Public Module Program
     End Function
 
     Private Function SessionOptions(arguments As String()) As VrSessionOptions
-        Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics")}
+        Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = arguments.Contains("--stereo"), .LabDx12 = arguments.Contains("--lab-dx12"),
+                                                 .Background = arguments.Contains("--background")}
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then
             Dim value As Integer
             If Not Integer.TryParse(seconds, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 10 OrElse value > 86400 Then Throw New ArgumentException("--stop-after takes 10 to 86400 seconds.")
             result.StopAfter = TimeSpan.FromSeconds(value)
+        End If
+        result.BenchmarkCamera = Argument(arguments, "--benchmark", "")
+        If result.BenchmarkCamera <> "" Then
+            If Not VrSessionOptions.BenchmarkCameras.Contains(result.BenchmarkCamera) Then Throw New ArgumentException("--benchmark takes " & String.Join(", ", VrSessionOptions.BenchmarkCameras) & ".")
+            result.BenchmarkHardwareSettings = Not arguments.Contains("--benchmark-own-settings")
+            result.BenchmarkTrack = Argument(arguments, "--track", result.BenchmarkTrack)
+            If Not Text.RegularExpressions.Regex.IsMatch(result.BenchmarkTrack, "^[a-z_]{3,32}$") Then Throw New ArgumentException("--track takes a track name such as melbourne.")
+            result.BenchmarkWeather = Argument(arguments, "--weather", result.BenchmarkWeather)
+            If result.BenchmarkWeather <> "clear" AndAlso result.BenchmarkWeather <> "wet" Then Throw New ArgumentException("--weather takes clear or wet.")
+            For Each item In {("--cars", 1, 20), ("--laps", 1, 5)}
+                Dim text = Argument(arguments, item.Item1, "")
+                If text = "" Then Continue For
+                Dim value As Integer
+                If Not Integer.TryParse(text, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < item.Item2 OrElse value > item.Item3 Then Throw New ArgumentException(item.Item1 & " takes " & item.Item2 & " to " & item.Item3 & ".")
+                If item.Item1 = "--cars" Then result.BenchmarkCars = value Else result.BenchmarkLaps = value
+            Next
         End If
         result.RuntimeManifest = Argument(arguments, "--runtime-manifest", "")
         If result.RuntimeManifest <> "" AndAlso Not Path.IsPathFullyQualified(result.RuntimeManifest) Then Throw New ArgumentException("--runtime-manifest takes an absolute path.")
@@ -133,6 +152,14 @@ Public Module Program
             End If
             result.WindowWidth = width : result.WindowHeight = height
         End If
+        For i = 0 To arguments.Length - 2
+            If arguments(i) <> "--graphics" Then Continue For
+            Dim parts = arguments(i + 1).Split("|"c)
+            If parts.Length <> 3 OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(0), "^[a-z_]+(/[a-z_]+)*$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(1), "^[A-Za-z]+$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(2), "^[A-Za-z0-9.]{1,16}$") Then
+                Throw New ArgumentException("--graphics takes element|attribute|value, such as async_compute|enabled|false.")
+            End If
+            result.GraphicsChanges.Add(New GraphicsChange With {.Element = parts(0), .Attribute = parts(1), .Applied = parts(2)})
+        Next
         For i = 0 To arguments.Length - 2
             If arguments(i) <> "--research-env" Then Continue For
             Dim pair = arguments(i + 1)

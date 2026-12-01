@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+struct ID3D11Device;
 
 // Research-only code changes for bounded desktop diagnostics. Compiled into the separate
 // research proxy (F12020VR_RESEARCH_PATCHES); the shipped proxy never reads the variable.
@@ -56,6 +57,20 @@ inline bool Parse(const std::string& text,std::vector<Patch>& patches) {
 // Installs the requested research traces and patches once, after the executable gate passed.
 // Apply refuses any patch outside the loaded image (SizeOfImage) before comparing bytes.
 void Apply(void (*log)(const char*,...));
+// Called just before every observed Present (marks the Present in progress for the camera observer).
+void BeforePresent() noexcept;
+// With F12020VR_RESEARCH_CAMERAS=1 and a stereo session: the camera observer's recorder for the stereo hook to call
+// (one hook on 148a2e0), or nullptr.
+using CameraObserverFn=void (*)(uintptr_t handler,const int* command,const float* payload,uintptr_t returnAddress);
+CameraObserverFn CameraObserver() noexcept;
+// F12020VR_RESEARCH_D3D_DEBUG=1 (ProJict b7916be0): the game's D3D11 devices are created with the debug layer
+// (Windows' Graphics Tools), and its messages go to the native log each Present. Lab runs only: it changes the
+// creation flags and slows the game.
+unsigned DeviceFlags(unsigned flags) noexcept;
+void ObserveDebugDevice(ID3D11Device* device,void (*log)(const char*,...)) noexcept;
+// F12020VR_RESEARCH_CALLS=1: record every D3D11 device/context method and NVAPI function the game uses and dump the
+// last calls when the main device (the one with the swapchain) is first found removed.
+void InstallCallRecorder(ID3D11Device* device,void (*log)(const char*,...)) noexcept;
 // Called after every observed Present: periodic summaries of the passive observers.
 void Tick(void (*log)(const char*,...));
 }

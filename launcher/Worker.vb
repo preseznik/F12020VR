@@ -8,9 +8,18 @@ Public Class PackageManifest
 End Class
 
 Public NotInheritable Class Package
-    Public Const ProxyPayload As String = "payload/d3d11.dll"
-    ' Development builds only (tools/build.ps1): the research proxy's observers, never packaged.
+    ' The DX12 proxy (dxgi.dll for F1_2020_dx12.exe), the VR target since 2026-12-01.
+    Public Const ProxyPayload As String = "payload/dxgi.dll"
+    ' Development builds only (tools/build.ps1), never packaged: the DX11 research proxy (d3d11.dll for F1_2020.exe),
+    ' whose observers the camera research is pinned to.
     Public Const ResearchProxyPayload As String = "payload/research/d3d11.dll"
+
+    ' The game-folder file name a payload is placed as.
+    Public Shared Function ProxyName(payload As String) As String
+        If payload = ProxyPayload Then Return SessionFiles.Dx12Proxy
+        If payload = ResearchProxyPayload Then Return "d3d11.dll"
+        Throw New ArgumentException("Unknown payload.")
+    End Function
 
     Public Shared Function Manifest(context As InstallContext) As PackageManifest
         Dim path = IO.Path.Combine(context.PackageRoot, "package.json")
@@ -36,7 +45,7 @@ Public NotInheritable Class Package
     Public Shared Function ProxyHashes(context As InstallContext) As HashSet(Of String)
         Dim result As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         Dim inventory = Manifest(context)
-        For Each relative In {ProxyPayload, ResearchProxyPayload}
+        For Each relative In {ProxyPayload, ResearchProxyPayload, "payload/d3d11.dll"}
             Dim hash As String = Nothing
             If inventory.Files.TryGetValue(relative, hash) Then result.Add(hash.ToLowerInvariant())
         Next
@@ -44,21 +53,21 @@ Public NotInheritable Class Package
     End Function
 End Class
 
-' The game folder's d3d11.dll is the only file the worker touches, from the package's own payload, so that the
-' administrator retry (a game in Program Files) cannot be pointed elsewhere. Adapted from DiRT2VR
+' The game folder's dxgi.dll or d3d11.dll is the only file the worker touches, from the package's own payload, so
+' that the administrator retry (a game in Program Files) cannot be pointed elsewhere. Adapted from DiRT2VR
 ' launcher/Installation.vb Worker (05d3cf9): try without elevation first, retry elevated only on access denied.
 Public NotInheritable Class Worker
-    Public Shared Sub Run(context As InstallContext, operation As String, payload As String, expectedHash As String)
+    Public Shared Sub Run(context As InstallContext, operation As String, payload As String, expectedHash As String, Optional proxyName As String = SessionFiles.Dx12Proxy)
         context.ValidateGame() : context.RequireClosed()
         Dim files As New SessionFiles(context)
-        Dim target = files.ProxyPath
+        If operation = "install-proxy" Then proxyName = Package.ProxyName(payload)
+        Dim target = files.ProxyPathFor(proxyName)
         SafeFiles.NoLinks(target)
         Select Case operation
             Case "install-proxy"
-                If payload <> Package.ProxyPayload AndAlso payload <> Package.ResearchProxyPayload Then Throw New ArgumentException("Unknown payload.")
                 Dim source = Package.Verified(context, payload)
                 Dim hash = SafeFiles.Hash(source)
-                files.RequireProxySlot(Package.ProxyHashes(context))
+                files.RequireProxySlot(Package.ProxyHashes(context), proxyName)
                 If Not File.Exists(target) OrElse SafeFiles.Hash(target) <> hash Then
                     Try
                         SafeFiles.WriteAtomic(target, File.ReadAllBytes(source))
@@ -70,7 +79,7 @@ Public NotInheritable Class Worker
                 ' Only a proxy this package can place, and only the one the journal recorded.
                 If Not File.Exists(target) Then Return
                 Dim current = SafeFiles.Hash(target)
-                If current <> expectedHash OrElse Not Package.ProxyHashes(context).Contains(current) Then Throw New IOException("The game folder's d3d11.dll is not F12020VR's proxy; it was left in place: " & target)
+                If current <> expectedHash OrElse Not Package.ProxyHashes(context).Contains(current) Then Throw New IOException("The game folder's " & proxyName & " is not F12020VR's proxy; it was left in place: " & target)
                 Try
                     SafeFiles.SetReadOnly(target, False) : File.Delete(target)
                 Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
@@ -81,13 +90,14 @@ Public NotInheritable Class Worker
         End Select
     End Sub
 
-    Public Shared Sub Invoke(context As InstallContext, operation As String, Optional payload As String = "", Optional expectedHash As String = "")
+    Public Shared Sub Invoke(context As InstallContext, operation As String, Optional payload As String = "", Optional expectedHash As String = "", Optional proxyName As String = "")
         Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False, .CreateNoWindow = True}
         For Each item In {"--worker", operation, "--game", context.GameRoot, "--owner-base", IO.Path.GetDirectoryName(context.UserRoot)}
             start.ArgumentList.Add(item)
         Next
         If payload <> "" Then start.ArgumentList.Add("--payload") : start.ArgumentList.Add(payload)
         If expectedHash <> "" Then start.ArgumentList.Add("--expect") : start.ArgumentList.Add(expectedHash)
+        If proxyName <> "" Then start.ArgumentList.Add("--proxy-name") : start.ArgumentList.Add(proxyName)
         Dim token = Guid.NewGuid().ToString("N")
         Dim resultPath = WorkerFailure.ResultPath(context, token)
         start.ArgumentList.Add("--worker-result") : start.ArgumentList.Add(token)

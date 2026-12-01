@@ -5,9 +5,15 @@ in ProJict project **F12020VR**; read its items and notes before starting.
 
 ## Target
 
-- `D:\SteamLibrary\steamapps\common\F1 2020\F1_2020.exe`: DX11, x64, 1.0.75.9689, SHA-256
-  `c3b62b2f256645a3db7e4b1e5c7f384df2f6c86619aa2d1705ba9d4ea9760e97`. Nothing else is supported.
-- `F1_2020_dx12.exe` never loads `d3d11.dll`; DX12 is on hold until DX11 VR works.
+- **VR target since 2026-12-01: `F1_2020_dx12.exe`** (DX12, x64, SHA-256
+  `5fd6ac64158a5ffd2d001a4238365e4ac3749a496f150e42feea236dad1ee89d`), through a `dxgi.dll` proxy in the game folder
+  (`src/proxy_dxgi.cpp`, `src/dx12_observer.cpp`). The DX11 renderer loses its device loading any track with current
+  NVIDIA drivers, also unmodified (ProJict b7916be0), and the user ruled out driver or settings changes.
+- `F1_2020.exe` (DX11, SHA-256 `c3b62b2f256645a3db7e4b1e5c7f384df2f6c86619aa2d1705ba9d4ea9760e97`): only for the
+  existing camera research (`--research` sessions, `d3d11.dll` research proxy); its RVAs must be found again in the
+  DX12 executable before use there. Nothing else is supported.
+- Background play: VR sessions keep the game running without focus (`src/background_play.*`,
+  docs/research/background-play.md). Lab runs use `--background` so they never need the foreground.
 
 ## Rules
 
@@ -32,9 +38,11 @@ in ProJict project **F12020VR**; read its items and notes before starting.
 - Before any game or benchmark run, claim the ProJict resource **"PC4080S game + GPU"** and release it after.
 - Never ask the user to put on the headset. Test with xr-sim (x64) or the SteamVR null driver; ask a
   person only for what needs one (driving, comfort).
-- Run sessions through the launcher, not scripts: `F12020VR.exe --launch --quiet` from
+- Run sessions through the launcher, not scripts: `F12020VR.exe --launch --quiet --background` from
   `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
-  `--stop-after <s>`, `--window 1280x720`, `--diagnostics`, `--runtime-manifest <json>` (xr-sim x64:
+  `--stop-after <s>`, `--window 1280x720`, `--diagnostics`, `--benchmark cockpit --track melbourne` (a journaled
+  benchmark file: straight into a race), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
+  element|attribute|value`, `--runtime-manifest <json>` (xr-sim x64:
   `build/xr-sim-x64/xrsim-x64.json`), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`. Outcome
   in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
   headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with

@@ -58,7 +58,9 @@ if (!$NativeOnly) {
     # an inventory like tools/package.ps1's sit beside it.
     $dev = "$root/launcher/bin/Release/net10.0-windows/win-x64"
     New-Item -ItemType Directory -Force -Path "$dev/payload/research" | Out-Null
-    Copy-Item -LiteralPath "$root/build/native/bin/d3d11.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$dev/payload" -ErrorAction SilentlyContinue
+    # dxgi.dll: the DX12 proxy VR sessions place (F1_2020_dx12.exe). d3d11.dll: the DX11 proxy, kept so that a
+    # leftover from an older session is still recognised.
+    Copy-Item -LiteralPath "$root/build/native/bin/dx12/dxgi.dll", "$root/build/native/bin/d3d11.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$dev/payload" -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath "$root/build/native/bin/research/d3d11.dll") { Copy-Item -LiteralPath "$root/build/native/bin/research/d3d11.dll" -Destination "$dev/payload/research" }
     Copy-Item -LiteralPath "$root/README.md" -Destination $dev
     $files = @{}

@@ -129,7 +129,7 @@ Public Class MainForm
     Private Sub BuildGame(body As Control)
         Dim section = LauncherLayout.Section(body, "Game")
         LauncherLayout.Field(section, "Game folder", New Label With {.Text = context.GameRoot, .AutoSize = True, .Name = "GameFolder"})
-        LauncherLayout.Field(section, "Executable", New Label With {.Text = InstallContext.ExecutableName & " (DirectX 11). VR does not use " & InstallContext.Dx12ExecutableName & ".", .AutoSize = True})
+        LauncherLayout.Field(section, "Executable", New Label With {.Text = InstallContext.Dx12ExecutableName & " (DirectX 12), for play and VR.", .AutoSize = True})
     End Sub
 
     Private Sub BuildVr(body As Control)
@@ -178,7 +178,7 @@ Public Class MainForm
             valid = True
             state.Text = If(SessionActive, "A VR session is running. F12020VR restores the original files when F1 2020 closes.",
                             If(files.Pending, "Files from an earlier VR session have not been restored yet. Choose Restore original files.",
-                               "Supported F1 2020 found (Steam build 6711724). Early build: Launch VR shows the game on a large screen in the headset; the 3D cockpit comes next."))
+                               "Supported F1 2020 found (Steam build 6711724). Early build: F12020VR now runs the DirectX 12 version; the headset picture for it comes next."))
         Catch ex As IOException
             state.Text = ex.Message
         End Try
