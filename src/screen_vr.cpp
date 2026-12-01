@@ -5,6 +5,7 @@
 #include "cockpit_vr.h"
 #include "frame_timing.h"
 #include "recenter_shortcut.h"
+#include "screen_settings.h"
 #include "texture_presenter.h"
 #include "xr_runtime.h"
 #include <d3d11.h>
@@ -21,46 +22,13 @@
 namespace f12020vr::screenvr {
 namespace {
 using Microsoft::WRL::ComPtr;
-// The game window's class (launcher session of 2026-12-01). A splash or another surface never starts the headset.
-constexpr wchar_t GameWindowClass[]=L"EGO_WindowClass";
-
 std::atomic<Logger> logger{};
 void RuntimeLog(const char* message) noexcept {
     const auto log=logger.load(std::memory_order_acquire);
     try { if(log) log("%s",message); } catch(...) { }
 }
 
-bool Flag(const wchar_t* name) noexcept {
-    wchar_t value[8]{};
-    return GetEnvironmentVariableW(name,value,8)==1 && value[0]==L'1';
-}
-
-std::wstring EnvironmentPath(const wchar_t* variable) {
-    const DWORD size=GetEnvironmentVariableW(variable,nullptr,0);
-    if(!size || size>32768) return {};
-    std::wstring value(size,L'\0');
-    const DWORD copied=GetEnvironmentVariableW(variable,value.data(),size);
-    if(!copied || copied>=size) return {};
-    value.resize(copied);
-    return std::filesystem::path(value).is_absolute() ? value : std::wstring{};
-}
-
-// The screen's size and distance in metres (F12020VR_SCREEN="width distance"), within the angular bounds of a seated
-// screen: 1-6 m wide, 1-10 m away, at most 110 degrees wide. Default 3 m wide at 3 m (DIRT3VR's seated screen).
-struct Placement {
-    float width=3.f,distance=3.f;
-    static bool Parse(std::string_view text,Placement& output) {
-        Placement value;
-        const char* begin=text.data(); const char* end=begin+text.size();
-        const auto first=std::from_chars(begin,end,value.width);
-        if(first.ec!=std::errc{} || first.ptr==end || *first.ptr!=' ') return false;
-        const auto second=std::from_chars(first.ptr+1,end,value.distance);
-        if(second.ec!=std::errc{} || second.ptr!=end) return false;
-        if(!std::isfinite(value.width) || !std::isfinite(value.distance) || value.width<1.f || value.width>6.f ||
-           value.distance<1.f || value.distance>10.f || 2.f*std::atan(value.width/(2.f*value.distance))>1.92f) return false;
-        output=value; return true;
-    }
-};
+using screen::Flag; using screen::EnvironmentPath; using screen::Placement; using screen::GameWindow;
 
 struct ScreenState {
     DWORD ownerThread{};
@@ -159,22 +127,9 @@ bool StereoPresent(ScreenState& state,ID3D11Texture2D* back) {
     return true;
 }
 
-bool GameWindow(IDXGISwapChain* chain) {
-    DXGI_SWAP_CHAIN_DESC desc{}; DWORD process{}; wchar_t name[64]{};
-    return chain && SUCCEEDED(chain->GetDesc(&desc)) && desc.OutputWindow &&
-           GetWindowThreadProcessId(desc.OutputWindow,&process) && process==GetCurrentProcessId() &&
-           GetClassNameW(desc.OutputWindow,name,64) && wcscmp(name,GameWindowClass)==0;
-}
-
 void Configure(ScreenState& state) {
-    char text[32]{};
-    DWORD length=GetEnvironmentVariableA("F12020VR_SCREEN",text,sizeof(text));
-    if(length && (length>=sizeof(text) || !Placement::Parse(std::string_view(text,length),state.placement))) RuntimeLog("XR screen placement rejected; using 3 m wide at 3 m");
-    length=GetEnvironmentVariableA("F12020VR_RECENTER_KEY",text,sizeof(text));
-    if(length && (length>=sizeof(text) || !RecenterShortcut::Parse(std::string_view(text,length),state.recenterKey))) {
-        state.recenterKey={}; RuntimeLog("XR recenter key setting rejected; using F10");
-    }
-    state.recenterTilt=Flag(L"F12020VR_RECENTER_TILT");
+    const auto settings=screen::Settings::Read(RuntimeLog);
+    state.placement=settings.placement; state.recenterKey=settings.recenterKey; state.recenterTilt=settings.recenterTilt;
     if(auto log=logger.load()) log("XR screen width=%.2f m distance=%.2f m recenter_key=%s tilt=%u",state.placement.width,state.placement.distance,
                                   state.recenterKey.Describe().c_str(),unsigned(state.recenterTilt));
 }
@@ -200,17 +155,8 @@ bool Prepare(ScreenState& state,ID3D11Texture2D* back) {
     return true;
 }
 
-unsigned HeldModifiers() {
-    return (GetAsyncKeyState(VK_CONTROL)<0?1u:0u)|(GetAsyncKeyState(VK_MENU)<0?2u:0u)|(GetAsyncKeyState(VK_SHIFT)<0?4u:0u);
-}
-bool GameInFront() {
-    DWORD process{};
-    GetWindowThreadProcessId(GetForegroundWindow(),&process);
-    return process==GetCurrentProcessId();
-}
 void PollRecenter(ScreenState& state) {
-    const bool down=GetAsyncKeyState(static_cast<int>(state.recenterKey.key))<0;
-    if(state.recenter.Update(state.recenterKey,down,HeldModifiers(),GameInFront())) {
+    if(screen::RecenterPressed(state.recenterKey,state.recenter)) {
         state.xr.RequestRecenter(state.recenterTilt);
         RuntimeLog(("XR recenter requested key="+state.recenterKey.Describe()+(state.recenterTilt ? " tilt=1" : "")).c_str());
     }

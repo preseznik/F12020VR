@@ -3,6 +3,7 @@
 // queue as the "device", and Present / Present1 carry every frame. Diagnostics never change a call's result.
 #include "dx12_observer.h"
 #include "background_play.h"
+#include "screen_vr12.h"
 #include <d3d12.h>
 #include <MinHook.h>
 #include <bcrypt.h>
@@ -16,7 +17,7 @@
 #include <mutex>
 #include <share.h>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 
 namespace f12020vr::dx12 {
 namespace {
@@ -28,7 +29,8 @@ struct State {
     std::mutex mutex,logMutex;
     FILE* log{}; // Kept open until process exit; never closed under the loader lock.
     bool initialized{},enabled{},vr{},supported{},attached{},labBackground{};
-    std::unordered_set<IDXGISwapChain*> chains;
+    // Each observed swapchain and the command queue it was created on (the queue its Present runs on).
+    std::unordered_map<IDXGISwapChain*,ComPtr<ID3D12CommandQueue>> chains;
     ComPtr<ID3D12CommandQueue> queue;
     std::atomic_uint32_t swapchains{},presents{},resizes{},failedPresents{},width{},height{},focusReturns{};
     LARGE_INTEGER frequency{},lastPresent{};
@@ -120,6 +122,22 @@ bool Observed(IDXGISwapChain* chain) {
     return state.chains.contains(chain);
 }
 
+// The VR session's headset picture, before the game's Present (screen_vr12.h). Never changes the Present call.
+void BeforePresent(IDXGISwapChain* chain,UINT flags) noexcept {
+    try {
+        auto& state=GetState();
+        if(!state.vr || (flags&DXGI_PRESENT_TEST)) return;
+        ComPtr<ID3D12CommandQueue> queue;
+        {
+            std::lock_guard lock(state.mutex);
+            const auto found=state.chains.find(chain);
+            if(found==state.chains.end()) return;
+            queue=found->second;
+        }
+        screenvr12::BeforePresent(chain,queue.Get(),Log);
+    } catch(...) { }
+}
+
 // Lab runs in the background: the game takes the foreground when its window opens; hand it back to the window
 // that had it when the game started. The game is in front, so Windows lets it give the foreground away.
 void ReturnFocus(IDXGISwapChain* chain) {
@@ -153,11 +171,13 @@ void AfterPresent(IDXGISwapChain* chain,HRESULT result,UINT interval,UINT flags)
 }
 
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain,UINT interval,UINT flags) {
+    BeforePresent(chain,flags);
     const HRESULT result=realPresent(chain,interval,flags);
     try { if(!(flags&DXGI_PRESENT_TEST) && Observed(chain)) AfterPresent(chain,result,interval,flags); } catch(...) { }
     return result;
 }
 HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* chain,UINT interval,UINT flags,const DXGI_PRESENT_PARAMETERS* parameters) {
+    BeforePresent(chain,flags);
     const HRESULT result=realPresent1(chain,interval,flags,parameters);
     try { if(!(flags&DXGI_PRESENT_TEST) && Observed(chain)) AfterPresent(chain,result,interval,flags); } catch(...) { }
     return result;
@@ -198,7 +218,7 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&Present),&pinned);
         state.attached=true;
     }
-    if(state.chains.insert(chain).second) ++state.swapchains;
+    if(state.chains.insert_or_assign(chain,queue).second) ++state.swapchains;
     state.queue=queue;
     DXGI_SWAP_CHAIN_DESC desc{};
     if(SUCCEEDED(chain->GetDesc(&desc))) {

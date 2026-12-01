@@ -128,6 +128,9 @@ Public Class VrSessionOptions
     Public Property GraphicsChanges As New List(Of GraphicsChange)
     ' Lab runs in the background: the game hands the foreground back to the window that had it (F12020VR_LAB_BACKGROUND).
     Public Property Background As Boolean
+    ' Lab runs: the headset's screen image is read back a few times and saved as BMPs in the session's log folder
+    ' (F12020VR_LAB_CAPTURE); xr-sim cannot capture D3D12 images itself.
+    Public Property LabCapture As Boolean
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
     Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
     Public Property BenchmarkCamera As String = ""
@@ -244,7 +247,7 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(options.Stereo, "1", "0"),
+                "stereo=" & If(options.Stereo, "1", "0"), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
@@ -258,6 +261,7 @@ Public Class VrSession
             ' The game keeps running without focus: the headset software, alt+tab or a lab run in the background.
             start.Environment("F12020VR_BACKGROUND_PLAY") = "1"
             If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
+            If options.LabCapture Then start.Environment("F12020VR_LAB_CAPTURE") = "1"
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
             start.Environment("F12020VR_LOG_DIR") = logFolder
             start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath

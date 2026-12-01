@@ -38,7 +38,7 @@ function(add_proxy target)
   add_library(${target} SHARED src/proxy.cpp src/diagnostics.cpp src/screenshot.cpp ${F12020VR_VR_SOURCES}
     "${CMAKE_BINARY_DIR}/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/exports.def")
   target_include_directories(${target} PRIVATE src "${CMAKE_BINARY_DIR}")
-  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11)
+  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
   # C++ only: ml64 rejects /EHsc and /W4 for the generated forwarders.
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
   # GDI+ draws only the seat menu panel; it loads when the panel is first drawn.
@@ -55,11 +55,12 @@ set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT
 # The DX12 proxy: dxgi.dll beside F1_2020_dx12.exe. Built into bin/dx12 so that the test programs in bin keep
 # loading the system dxgi.dll.
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
+  src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
 target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
-target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
 target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt dxguid.lib)
+target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt openxr_loader dxguid.lib)
 set_target_properties(f12020vr_dxgi PROPERTIES OUTPUT_NAME dxgi RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/dx12" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12")
 
@@ -106,9 +107,11 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   target_compile_options(performance_summary_test PRIVATE /W4 /EHsc)
   target_link_libraries(performance_summary_test PRIVATE pdh.lib)
   add_test(NAME performance_summary COMMAND performance_summary_test "${CMAKE_BINARY_DIR}/performance-summary-test")
+  add_unit_test(d3d12_copy_test d3d12_queue_copy src/d3d12_copy.cpp)
+  target_link_libraries(d3d12_copy_test PRIVATE d3d12.lib dxgi.lib dxguid.lib)
   add_unit_test(xr_runtime_test xr_frame_ownership src/xr_runtime.cpp)
-  target_compile_definitions(xr_runtime_test PRIVATE XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11)
-  target_link_libraries(xr_runtime_test PRIVATE d3d11.lib)
+  target_compile_definitions(xr_runtime_test PRIVATE XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
+  target_link_libraries(xr_runtime_test PRIVATE d3d11.lib d3d12.lib dxgi.lib)
   add_proxy(proxy_fixture)
   set_target_properties(proxy_fixture PROPERTIES OUTPUT_NAME "F12020VR.TestProxy")
   target_compile_definitions(proxy_fixture PRIVATE F12020VR_TEST_FIXTURE=1)

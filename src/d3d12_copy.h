@@ -1,0 +1,58 @@
+#pragma once
+// The D3D12 virtual screen's copy (screen_vr12.cpp): the game's back buffer into an OpenXR image, recorded and
+// submitted on the game's own command queue. Game-independent; tested on WARP with the debug layer
+// (tests/native/d3d12_copy_test.cpp).
+#include <windows.h>
+#include <d3d12.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstdint>
+
+namespace f12020vr {
+// CopyTextureRegion needs both resources in one format family: 8-bit RGBA = 1, BGRA = 2, anything else = 0.
+unsigned FormatFamily(DXGI_FORMAT format) noexcept;
+
+// A CPU copy of the top-left width x height of an image, filled by D3D12QueueCopy::Copy (lab captures, tests).
+struct D3D12Readback {
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 size{};
+    UINT width{},height{};
+    bool rgba{}; // RGBA byte order; BGRA otherwise
+    // A readback buffer for image's first subresource; kept while the size stays the same.
+    bool Prepare(ID3D12Device* device,ID3D12Resource* image,UINT width,UINT height);
+    // After the copy completed (D3D12QueueCopy::WaitIdle): rows of width pixels, footprint.Footprint.RowPitch apart.
+    const uint8_t* Map();
+    void Unmap() noexcept;
+};
+
+// A small ring of command allocators, each reused only after the fence shows the GPU finished with it.
+class D3D12QueueCopy {
+public:
+    static constexpr unsigned Slots=3;
+    static constexpr DWORD FenceTimeout=2000; // ms: a longer wait means the GPU stopped
+    D3D12QueueCopy()=default;
+    D3D12QueueCopy(const D3D12QueueCopy&)=delete;
+    D3D12QueueCopy& operator=(const D3D12QueueCopy&)=delete;
+    ~D3D12QueueCopy() { Reset(); }
+    // A DIRECT queue only (it holds the barriers for render targets).
+    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue);
+    // The back buffer (PRESENT, as a game leaves it for Present) into the image's top-left corner (RENDER_TARGET, the
+    // state XR_KHR_D3D12_enable hands images over in); both go back to those states. A readback also copies the image.
+    bool Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);
+    bool WaitIdle() noexcept;
+    // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
+    void Reset() noexcept;
+    uint64_t Submitted() const noexcept { return signaled_; }
+private:
+    bool Wait(uint64_t value) noexcept;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
+    HANDLE event_{};
+    std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>,Slots> allocators_;
+    std::array<uint64_t,Slots> pending_{};
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
+    uint64_t signaled_{};
+    unsigned slot_{};
+};
+}

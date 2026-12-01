@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d12.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <wrl/client.h>
@@ -46,7 +47,9 @@ public:
         bool SubmitVideo(float aspect,float distance=3.f,float width=3.f) noexcept;
         // Screen mode owns only image zero. Aspect is the original game's
         // width/height; the physical quad restores it after texture scaling.
-        bool SubmitScreen(float aspect,float distance=3.f,float width=3.f) noexcept;
+        // imageWidth/imageHeight: the part of image zero that holds the picture (D3D12 copies the back buffer
+        // 1:1 into its top-left corner); 0 shows the whole image.
+        bool SubmitScreen(float aspect,float distance=3.f,float width=3.f,uint32_t imageWidth=0,uint32_t imageHeight=0) noexcept;
         void Abort() noexcept;
     private:
         friend class XrRuntime;
@@ -65,6 +68,9 @@ public:
         explicit operator bool() const noexcept;
         ID3D11Texture2D* Texture() const noexcept;
         ID3D11RenderTargetView* Target() const noexcept;
+        // D3D12 sessions: the acquired image, in D3D12_RESOURCE_STATE_RENDER_TARGET (XR_KHR_D3D12_enable); return
+        // it to that state before Complete.
+        ID3D12Resource* Resource12() const noexcept;
         uint32_t Width() const noexcept;
         uint32_t Height() const noexcept;
         // Call after successful rendering/copy and restoring all game bindings.
@@ -85,6 +91,12 @@ public:
     XrRuntime(const XrRuntime&) = delete;
     XrRuntime& operator=(const XrRuntime&) = delete;
     bool Initialize(ID3D11Device* device,float outputScale=1.f,uint32_t expectedWidth=0,uint32_t expectedHeight=0,bool overlay=false,bool seatPanel=false,bool perfPanel=false) noexcept;
+    // D3D12 (F1_2020_dx12.exe): the game's device and the command queue its swapchain presents on
+    // (XR_KHR_D3D12_enable). Images are copy destinations, no views. screenWidth/screenHeight size image zero for the
+    // virtual screen (0: the recommended eye size); screenFormat is the back buffer's, which image zero's format family
+    // must match for CopyTextureRegion (8-bit RGBA or BGRA).
+    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat) noexcept;
+    bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;
     Frame BeginFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Stereo); }
     Frame BeginScreenFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Screen); }
@@ -119,12 +131,14 @@ private:
         XrSwapchain handle{};
         uint32_t width{},height{},index{};
         std::vector<XrSwapchainImageD3D11KHR> images;
+        std::vector<XrSwapchainImageD3D12KHR> images12;
         std::vector<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>> targets;
         bool acquired{},waited{},completed{};
     };
     static constexpr unsigned NoImage=99; // AcquireEye's refusal for an index outside the pair.
     bool InitializeResources(ID3D11Device*,float,uint32_t,uint32_t);
     bool CreateSwapchain(ID3D11Device*,unsigned index,uint64_t& textureBytes,bool limitImages);
+    uint32_t ImageCount(unsigned index) const noexcept;
     bool ShowSeat(uint64_t,const XrPosef&,float,float) noexcept;
     bool ShowPerf(uint64_t,bool) noexcept;
     bool StartFrame(uint64_t,FrameMode) noexcept;
@@ -146,6 +160,11 @@ private:
     XrSession session_{};
     XrSpace space_{};
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3D12Device> device12_;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue12_;
+    bool d3d12_{};
+    uint32_t screenWidth_{},screenHeight_{},screenImageWidth_{},screenImageHeight_{};
+    DXGI_FORMAT screenFormat_=DXGI_FORMAT_UNKNOWN;
     std::array<Swapchain,5> eyes_; // [2]: optional shared UI panel; [3]: seat menu panel; [4]: FPS / GPU strip.
     bool overlayEnabled_{},seatPanelEnabled_{},seatShown_{},perfPanelEnabled_{},perfShown_{},perfFollow_{};
     XrPosef seatPose_{{0,0,0,1},{0,0,0}};

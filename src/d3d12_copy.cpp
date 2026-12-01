@@ -1,0 +1,126 @@
+#include "d3d12_copy.h"
+
+namespace f12020vr {
+namespace {
+D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* resource,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after) noexcept {
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource=resource;
+    barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore=before; barrier.Transition.StateAfter=after;
+    return barrier;
+}
+D3D12_TEXTURE_COPY_LOCATION Subresource(ID3D12Resource* resource) noexcept {
+    D3D12_TEXTURE_COPY_LOCATION location{};
+    location.pResource=resource; location.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; location.SubresourceIndex=0;
+    return location;
+}
+}
+
+unsigned FormatFamily(DXGI_FORMAT format) noexcept {
+    switch(format) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return 1;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return 2;
+    default: return 0;
+    }
+}
+
+bool D3D12Readback::Prepare(ID3D12Device* device,ID3D12Resource* image,UINT copyWidth,UINT copyHeight) {
+    if(buffer && width==copyWidth && height==copyHeight) return true;
+    *this={};
+    const auto desc=image->GetDesc();
+    if(!copyWidth || !copyHeight || copyWidth>desc.Width || copyHeight>desc.Height || !FormatFamily(desc.Format)) return false;
+    UINT rows{}; UINT64 rowSize{},total{};
+    device->GetCopyableFootprints(&desc,0,1,0,&footprint,&rows,&rowSize,&total);
+    if(!total || total==~0ull) return false;
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC resource{};
+    resource.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; resource.Width=total; resource.Height=1; resource.DepthOrArraySize=1; resource.MipLevels=1;
+    resource.SampleDesc.Count=1; resource.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if(FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&resource,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&buffer)))) {
+        *this={}; return false;
+    }
+    size=total; width=copyWidth; height=copyHeight; rgba=FormatFamily(desc.Format)==1;
+    return true;
+}
+
+const uint8_t* D3D12Readback::Map() {
+    void* data{};
+    const D3D12_RANGE read{0,SIZE_T(size)};
+    if(!buffer || FAILED(buffer->Map(0,&read,&data))) return nullptr;
+    return static_cast<const uint8_t*>(data);
+}
+void D3D12Readback::Unmap() noexcept {
+    const D3D12_RANGE none{0,0};
+    if(buffer) buffer->Unmap(0,&none);
+}
+
+bool D3D12QueueCopy::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue) {
+    Reset();
+    if(!device || !queue || queue->GetDesc().Type!=D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
+    bool created=SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence_)));
+    event_=created ? CreateEventW(nullptr,FALSE,FALSE,nullptr) : nullptr;
+    created=created && event_;
+    for(auto& allocator:allocators_)
+        created=created && SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)));
+    created=created && SUCCEEDED(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocators_[0].Get(),nullptr,IID_PPV_ARGS(&list_))) &&
+            SUCCEEDED(list_->Close());
+    if(!created) { Reset(); return false; }
+    queue_=queue;
+    return true;
+}
+
+bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback) {
+    if(!queue_ || !back || !image || !width || !height) return false;
+    if(readback && (!readback->buffer || readback->width!=width || readback->height!=height)) return false;
+    slot_=(slot_+1)%Slots;
+    if(!Wait(pending_[slot_])) return false;
+    auto* allocator=allocators_[slot_].Get();
+    if(FAILED(allocator->Reset()) || FAILED(list_->Reset(allocator,nullptr))) return false;
+    const D3D12_RESOURCE_BARRIER before[]={Transition(back,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                           Transition(image,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST)};
+    list_->ResourceBarrier(2,before);
+    const auto target=Subresource(image),source=Subresource(back);
+    const D3D12_BOX box{0,0,0,width,height,1};
+    list_->CopyTextureRegion(&target,0,0,0,&source,&box);
+    auto imageState=D3D12_RESOURCE_STATE_COPY_DEST;
+    if(readback) {
+        const auto toSource=Transition(image,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list_->ResourceBarrier(1,&toSource);
+        imageState=D3D12_RESOURCE_STATE_COPY_SOURCE;
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource=readback->buffer.Get(); destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        destination.PlacedFootprint=readback->footprint;
+        list_->CopyTextureRegion(&destination,0,0,0,&target,&box);
+    }
+    const D3D12_RESOURCE_BARRIER after[]={Transition(back,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT),
+                                          Transition(image,imageState,D3D12_RESOURCE_STATE_RENDER_TARGET)};
+    list_->ResourceBarrier(2,after);
+    if(FAILED(list_->Close())) return false;
+    ID3D12CommandList* lists[]={list_.Get()};
+    queue_->ExecuteCommandLists(1,lists);
+    if(FAILED(queue_->Signal(fence_.Get(),signaled_+1))) return false;
+    pending_[slot_]=++signaled_;
+    return true;
+}
+
+bool D3D12QueueCopy::WaitIdle() noexcept { return !fence_ || Wait(signaled_); }
+
+void D3D12QueueCopy::Reset() noexcept {
+    if(fence_ && !Wait(signaled_)) {
+        list_.Detach();
+        for(auto& allocator:allocators_) allocator.Detach();
+    }
+    list_.Reset();
+    for(auto& allocator:allocators_) allocator.Reset();
+    fence_.Reset(); queue_.Reset();
+    if(event_) CloseHandle(event_);
+    event_={}; pending_={}; signaled_=0; slot_=0;
+}
+
+bool D3D12QueueCopy::Wait(uint64_t value) noexcept {
+    if(!value || fence_->GetCompletedValue()>=value) return true;
+    if(FAILED(fence_->SetEventOnCompletion(value,event_))) return false;
+    return WaitForSingleObject(event_,FenceTimeout)==WAIT_OBJECT_0 || fence_->GetCompletedValue()>=value;
+}
+}

@@ -71,13 +71,28 @@ XrRuntime::~XrRuntime() { Shutdown(); }
 bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWidth,uint32_t expectedHeight,bool overlay,bool seatPanel,bool perfPanel) noexcept {
     if((expectedWidth || expectedHeight) && (scale!=1.f || !ValidHeadsetSize(expectedWidth,expectedHeight))) return false;
     if(instance_ || !device || !std::isfinite(scale) || scale<.25f || scale>1.f) return false;
-    ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
+    ownerThread_=GetCurrentThreadId(); failed_=exiting_=false; d3d12_=false; screenWidth_=screenHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
     overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=perfPanel;
     try {
         if(InitializeResources(device,scale,expectedWidth,expectedHeight)) return true;
     } catch(const std::exception& error) { Report("XR initialization exception: %s",error.what()); }
       catch(...) { Report("XR initialization exception"); }
     Shutdown(); failed_=true; return false;
+}
+bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat) noexcept {
+    if(instance_ || !device || !queue || screenWidth>MaxDimension || screenHeight>MaxDimension || (screenWidth==0)!=(screenHeight==0)) return false;
+    ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
+    d3d12_=true; device12_=device; queue12_=queue; screenWidth_=screenWidth; screenHeight_=screenHeight; screenFormat_=screenFormat;
+    overlayEnabled_=seatPanelEnabled_=perfPanelEnabled_=false;
+    try {
+        if(InitializeResources(nullptr,1.f,0,0)) return true;
+    } catch(const std::exception& error) { Report("XR initialization exception: %s",error.what()); }
+      catch(...) { Report("XR initialization exception"); }
+    Shutdown(); failed_=true; return false;
+}
+uint32_t XrRuntime::ImageCount(unsigned index) const noexcept {
+    const auto& eye=eyes_[index];
+    return static_cast<uint32_t>(d3d12_ ? eye.images12.size() : eye.images.size());
 }
 bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t expectedWidth,uint32_t expectedHeight) {
     // XR_FB_display_refresh_rate is optional and only reported for the launcher's Graphics tab.
@@ -89,7 +104,7 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
             for(uint32_t i=0;i<available && i<properties.size();++i)
                 refreshRate|=strcmp(properties[i].extensionName,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)==0;
     }
-    const char* extensions[]={XR_KHR_D3D11_ENABLE_EXTENSION_NAME,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME};
+    const char* extensions[]={d3d12_ ? XR_KHR_D3D12_ENABLE_EXTENSION_NAME : XR_KHR_D3D11_ENABLE_EXTENSION_NAME,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME};
     XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
     strcpy_s(create.applicationInfo.applicationName,"F12020VR");
     create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
@@ -104,20 +119,39 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
     }
     XrSystemGetInfo get{XR_TYPE_SYSTEM_GET_INFO}; get.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if(!Check(xrGetSystem(instance_,&get,&system_),"get system")) return false;
-    PFN_xrGetD3D11GraphicsRequirementsKHR requirementsFn{};
-    if(!Check(xrGetInstanceProcAddr(instance_,"xrGetD3D11GraphicsRequirementsKHR",reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)),"graphics requirements function") || !requirementsFn) return false;
-    XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
-    if(!Check(requirementsFn(instance_,system_,&requirements),"graphics requirements")) return false;
-    ComPtr<IDXGIDevice> dxgi; ComPtr<IDXGIAdapter> adapter; DXGI_ADAPTER_DESC desc{};
-    if(FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
-       FAILED(adapter->GetDesc(&desc)) || !RequiredAdapter(requirements.adapterLuid,desc.AdapterLuid) ||
-       device->GetFeatureLevel()<requirements.minFeatureLevel) {
-        Report("XR rejected game D3D11 adapter or feature level"); return false;
+    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+    XrGraphicsBindingD3D12KHR binding12{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
+    if(d3d12_) {
+        PFN_xrGetD3D12GraphicsRequirementsKHR requirementsFn{};
+        if(!Check(xrGetInstanceProcAddr(instance_,"xrGetD3D12GraphicsRequirementsKHR",reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)),"graphics requirements function") || !requirementsFn) return false;
+        XrGraphicsRequirementsD3D12KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D12_KHR};
+        if(!Check(requirementsFn(instance_,system_,&requirements),"graphics requirements")) return false;
+        const LUID luid=device12_->GetAdapterLuid();
+        D3D_FEATURE_LEVEL wanted[]={requirements.minFeatureLevel};
+        D3D12_FEATURE_DATA_FEATURE_LEVELS levels{1,wanted,D3D_FEATURE_LEVEL_11_0};
+        if(!RequiredAdapter(requirements.adapterLuid,luid) || FAILED(device12_->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS,&levels,sizeof(levels))) ||
+           levels.MaxSupportedFeatureLevel<requirements.minFeatureLevel) {
+            Report("XR rejected game D3D12 adapter or feature level"); return false;
+        }
+        if(AnyAdapter(requirements.adapterLuid)) Report("XR runtime names no graphics adapter; using the game's");
+        binding12.device=device12_.Get(); binding12.queue=queue12_.Get();
+    } else {
+        PFN_xrGetD3D11GraphicsRequirementsKHR requirementsFn{};
+        if(!Check(xrGetInstanceProcAddr(instance_,"xrGetD3D11GraphicsRequirementsKHR",reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)),"graphics requirements function") || !requirementsFn) return false;
+        XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
+        if(!Check(requirementsFn(instance_,system_,&requirements),"graphics requirements")) return false;
+        ComPtr<IDXGIDevice> dxgi; ComPtr<IDXGIAdapter> adapter; DXGI_ADAPTER_DESC desc{};
+        if(FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+           FAILED(adapter->GetDesc(&desc)) || !RequiredAdapter(requirements.adapterLuid,desc.AdapterLuid) ||
+           device->GetFeatureLevel()<requirements.minFeatureLevel) {
+            Report("XR rejected game D3D11 adapter or feature level"); return false;
+        }
+        if(AnyAdapter(requirements.adapterLuid)) Report("XR runtime names no graphics adapter; using the game's");
+        device_=device;
+        binding.device=device;
     }
-    if(AnyAdapter(requirements.adapterLuid)) Report("XR runtime names no graphics adapter; using the game's");
-    device_=device;
-    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR}; binding.device=device;
-    XrSessionCreateInfo session{XR_TYPE_SESSION_CREATE_INFO}; session.next=&binding; session.systemId=system_;
+    XrSessionCreateInfo session{XR_TYPE_SESSION_CREATE_INFO}; session.systemId=system_;
+    session.next=d3d12_ ? static_cast<const void*>(&binding12) : static_cast<const void*>(&binding);
     if(!Check(xrCreateSession(instance_,&session,&session_),"create session")) return false;
     ReportRefreshRate(refreshRate);
     uint32_t count{};
@@ -151,9 +185,18 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
     std::vector<int64_t> formats(count);
     if(!Check(xrEnumerateSwapchainFormats(session_,count,&count,formats.data()),"formats") || count>formats.size()) return false;
     formats.resize(count);
-    for(auto candidate:{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_B8G8R8A8_UNORM})
-        if(std::find(formats.begin(),formats.end(),candidate)!=formats.end()) { format_=candidate; break; }
-    if(format_==DXGI_FORMAT_UNKNOWN) { Report("No supported XR RGBA/BGRA swapchain format"); return false; }
+    // D3D12 copies the game's back buffer into image zero, which needs the same format family: the sRGB view of the
+    // back buffer's 8-bit family shows its gamma-encoded values as they appear on the monitor.
+    const bool bgra=screenFormat_==DXGI_FORMAT_B8G8R8A8_UNORM || screenFormat_==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || screenFormat_==DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    const bool rgba=screenFormat_==DXGI_FORMAT_R8G8B8A8_UNORM || screenFormat_==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || screenFormat_==DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    if(d3d12_ && !bgra && !rgba) { Report("XR D3D12 screen needs an 8-bit RGBA/BGRA back buffer (format=%u)",unsigned(screenFormat_)); return false; }
+    const std::array<DXGI_FORMAT,4> any{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_B8G8R8A8_UNORM};
+    const std::array<DXGI_FORMAT,4> family=bgra ?
+        std::array<DXGI_FORMAT,4>{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_UNKNOWN,DXGI_FORMAT_UNKNOWN} :
+        std::array<DXGI_FORMAT,4>{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_UNKNOWN,DXGI_FORMAT_UNKNOWN};
+    for(auto candidate:d3d12_ ? family : any)
+        if(candidate!=DXGI_FORMAT_UNKNOWN && std::find(formats.begin(),formats.end(),candidate)!=formats.end()) { format_=candidate; break; }
+    if(format_==DXGI_FORMAT_UNKNOWN) { Report(d3d12_ ? "No XR swapchain format matches the game's back buffer" : "No supported XR RGBA/BGRA swapchain format"); return false; }
     XrReferenceSpaceCreateInfo reference{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     reference.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL; reference.poseInReferenceSpace.orientation.w=1;
     if(!Check(xrCreateReferenceSpace(session_,&reference,&space_),"create LOCAL space")) return false;
@@ -166,6 +209,8 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
             double(view.maxImageRectWidth)/width,double(view.maxImageRectHeight)/height,std::sqrt(double(MaxEyePixels)/(width*height))});
         eye.width=expectedWidth ? expectedWidth : std::max(1u,uint32_t(width*factor));
         eye.height=expectedHeight ? expectedHeight : std::max(1u,uint32_t(height*factor));
+        // D3D12's virtual screen: image zero takes the game's back buffer 1:1.
+        if(i==0 && screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
         if(i==2) {
             const auto panelScale=std::min({1.,1536./width,1536./height});
             eye.width=std::max(1u,uint32_t(width*panelScale));
@@ -181,7 +226,8 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
         eyes_[4].width=PerfPanelWidth; eyes_[4].height=PerfPanelHeight;
         if(!CreateSwapchain(device,4,textureBytes,true)) return false;
     }
-    Report("XR initialized with game D3D11 device; awaiting session focus and tracked recenter");
+    Report(d3d12_ ? "XR initialized with game D3D12 device and queue; awaiting session focus and tracked recenter" :
+                    "XR initialized with game D3D11 device; awaiting session focus and tracked recenter");
     return true;
 }
 bool XrRuntime::CreateSwapchain(ID3D11Device* device,unsigned index,uint64_t& textureBytes,bool limitImages) {
@@ -195,6 +241,14 @@ bool XrRuntime::CreateSwapchain(ID3D11Device* device,unsigned index,uint64_t& te
     if(limitImages && count>4) { Report("XR recommended-size output requires at most four images per layer"); return false; }
     textureBytes+=uint64_t(eye.width)*eye.height*4*count;
     if(textureBytes>MaxTextureBytes) { Report("XR color resource budget exceeded"); return false; }
+    if(d3d12_) {
+        // Copy destinations only: no views. Each image stays in D3D12_RESOURCE_STATE_RENDER_TARGET between uses.
+        eye.images12.resize(count,{XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+        if(!Check(xrEnumerateSwapchainImages(eye.handle,count,&count,reinterpret_cast<XrSwapchainImageBaseHeader*>(eye.images12.data())),"images") || count!=eye.images12.size()) return false;
+        for(const auto& image:eye.images12) if(!image.texture) { Report("XR returned a null D3D12 image"); return false; }
+        Report("XR eye=%u dimensions=%ux%u images=%u format=%u api=d3d12",index,eye.width,eye.height,count,unsigned(format_));
+        return true;
+    }
     eye.images.resize(count,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
     if(!Check(xrEnumerateSwapchainImages(eye.handle,count,&count,reinterpret_cast<XrSwapchainImageBaseHeader*>(eye.images.data())),"images") || count!=eye.images.size()) return false;
     eye.targets.resize(count);
@@ -322,7 +376,7 @@ bool XrRuntime::Acquire(uint64_t generation,unsigned index) noexcept {
         Report("XR image wait did not complete; session requires shutdown"); failed_=frameFailed_=true; return false;
     }
     eye.waited=true;
-    if(eye.index>=eye.images.size() || eye.index>=eye.targets.size()) {
+    if(eye.index>=ImageCount(index) || (!d3d12_ && eye.index>=eye.targets.size())) {
         Report("XR returned invalid image index"); failed_=frameFailed_=true; Release(generation,index,false); return false;
     }
     return true;
@@ -362,6 +416,9 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     const auto& panel=eyes_[overlay ? 2 : 0];
     screen.subImage.swapchain=panel.handle;
     screen.subImage.imageRect.extent={int32_t(panel.width),int32_t(panel.height)};
+    // D3D12 copies the back buffer 1:1 into the screen image's top-left corner.
+    if(mode==FrameMode::Screen && !overlay && screenImageWidth_ && screenImageWidth_<=panel.width && screenImageHeight_<=panel.height)
+        screen.subImage.imageRect.extent={int32_t(screenImageWidth_),int32_t(screenImageHeight_)};
     if(overlay && !video) screen.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT|XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
     if(complete && (mode==FrameMode::Screen || overlay)) {
         complete=std::isfinite(aspect) && aspect>0 && std::isfinite(distance) && distance>0 &&
@@ -434,14 +491,15 @@ void XrRuntime::Shutdown() noexcept {
     if(ownerThread_ && GetCurrentThreadId()!=ownerThread_) { Report("XR Shutdown requires the owning render thread"); return; }
     if(frameOpen_) EndFrame(generation_,false);
     for(auto& eye:eyes_) {
-        eye.targets.clear(); eye.images.clear();
+        eye.targets.clear(); eye.images.clear(); eye.images12.clear();
         if(eye.handle) xrDestroySwapchain(eye.handle);
         eye={};
     }
     if(space_) xrDestroySpace(space_);
     if(session_) xrDestroySession(session_);
     if(instance_) xrDestroyInstance(instance_);
-    device_.Reset();
+    device_.Reset(); device12_.Reset(); queue12_.Reset(); d3d12_=false;
+    screenWidth_=screenHeight_=screenImageWidth_=screenImageHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
     space_={}; session_={}; instance_={}; system_={}; format_=DXGI_FORMAT_UNKNOWN; displayPeriod_=0;
     running_=visible_=focused_=frameOpen_=frameRenderable_=canRecenter_=centered_=false;
     recenterPending_=true; recenterTilt_=false; haveGameSequence_=false; spaceChangeTime_=0;
@@ -516,8 +574,9 @@ bool XrRuntime::Frame::Submit() noexcept {
     const bool submitted=owner_->EndFrame(generation_,mode_==FrameMode::Stereo);
     owner_=nullptr; return submitted;
 }
-bool XrRuntime::Frame::SubmitScreen(float aspect,float distance,float width) noexcept {
+bool XrRuntime::Frame::SubmitScreen(float aspect,float distance,float width,uint32_t imageWidth,uint32_t imageHeight) noexcept {
     if(!owner_) return false;
+    owner_->screenImageWidth_=imageWidth; owner_->screenImageHeight_=imageHeight;
     const bool submitted=owner_->EndFrame(generation_,mode_==FrameMode::Screen,FrameMode::Screen,aspect,distance,width);
     owner_=nullptr; return submitted;
 }
@@ -527,8 +586,9 @@ XrRuntime::Eye::Eye(XrRuntime& owner,uint64_t generation,unsigned eye) noexcept 
 }
 XrRuntime::Eye::~Eye() { if(acquired_ && owner_) owner_->Release(generation_,eye_,false); }
 XrRuntime::Eye::operator bool() const noexcept { return acquired_ && owner_ && owner_->EyeCurrent(generation_,eye_); }
-ID3D11Texture2D* XrRuntime::Eye::Texture() const noexcept { return *this ? owner_->eyes_[eye_].images[owner_->eyes_[eye_].index].texture : nullptr; }
-ID3D11RenderTargetView* XrRuntime::Eye::Target() const noexcept { return *this ? owner_->eyes_[eye_].targets[owner_->eyes_[eye_].index].Get() : nullptr; }
+ID3D11Texture2D* XrRuntime::Eye::Texture() const noexcept { return *this && !owner_->d3d12_ ? owner_->eyes_[eye_].images[owner_->eyes_[eye_].index].texture : nullptr; }
+ID3D11RenderTargetView* XrRuntime::Eye::Target() const noexcept { return *this && !owner_->d3d12_ ? owner_->eyes_[eye_].targets[owner_->eyes_[eye_].index].Get() : nullptr; }
+ID3D12Resource* XrRuntime::Eye::Resource12() const noexcept { return *this && owner_->d3d12_ ? owner_->eyes_[eye_].images12[owner_->eyes_[eye_].index].texture : nullptr; }
 uint32_t XrRuntime::Eye::Width() const noexcept { return *this ? owner_->eyes_[eye_].width : 0; }
 uint32_t XrRuntime::Eye::Height() const noexcept { return *this ? owner_->eyes_[eye_].height : 0; }
 bool XrRuntime::Eye::Complete() noexcept {
