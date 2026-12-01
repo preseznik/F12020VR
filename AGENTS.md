@@ -20,6 +20,10 @@ in ProJict project **F12020VR**; read its items and notes before starting.
 - Native code is x64: one calling convention, no inline asm (the d3d11 export forwarders are generated
   MASM, `tools/generate_exports.py`), `uintptr_t` for pointers, 64-bit OpenXR runtimes.
 - Diagnostics must never change the result of a game API call; failures keep pass-through.
+- Hooks on F1 2020's own functions must be register-transparent: whole-program optimisation lets callers keep
+  live values in volatile registers (r10 at 148a6a7 crashed a plain C++ detour). Enter through a MASM thunk
+  that saves and restores every register and tail-jumps into the original (`src/research_observer_x64.asm`);
+  see docs/research/render-boundary.md.
 - Every game file a session changes is journaled and restored (DIRT3VR's Recovery design).
 - Launcher sections are created with `LauncherLayout.Section` (collapsible, remembered).
 
@@ -28,6 +32,11 @@ in ProJict project **F12020VR**; read its items and notes before starting.
 - Before any game or benchmark run, claim the ProJict resource **"PC4080S game + GPU"** and release it after.
 - Never ask the user to put on the headset. Test with xr-sim (x64) or the SteamVR null driver; ask a
   person only for what needs one (driving, comfort).
+- Run sessions through the launcher, not scripts: `F12020VR.exe --launch --quiet` from
+  `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
+  `--stop-after <s>`, `--window 1280x720`, `--diagnostics`, `--runtime-manifest <json>` (xr-sim x64:
+  `build/xr-sim-x64/xrsim-x64.json`), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`. Outcome
+  in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder.
 
 ## Building
 

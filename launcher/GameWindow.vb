@@ -26,10 +26,9 @@ Public Module GameWindow
         Return text.ToString()
     End Function
 
-    ' DIRT3VR observed NeonClass_41 (and an InitialLoading splash) on DiRT 3. F1 2020's render window class is not
-    ' a literal in F1_2020.exe; the first run records it (ProJict 45ca2a6d). Until then any visible window of the
-    ' game process counts, which may include a splash.
-    Public ReadOnly RenderWindowClasses As String() = Array.Empty(Of String)()
+    ' F1 2020's game window class, recorded by the first launcher session (2026-12-01, session.json WindowClass;
+    ' DIRT3VR's DiRT 3 used NeonClass_41).
+    Public ReadOnly RenderWindowClasses As String() = {"EGO_WindowClass"}
 
     Public Function IsRenderWindowClass(name As String) As Boolean
         If RenderWindowClasses.Length = 0 Then Return Not String.IsNullOrEmpty(name)

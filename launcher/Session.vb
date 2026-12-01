@@ -1,6 +1,8 @@
+Imports System.Threading
+
 Public Module Session
-    ' Adapted from DIRT3VR launcher/Session.vb (0bb2fdf). Whether F1 2020 accepts this direct start (it calls
-    ' SteamAPI_RestartAppIfNecessary) or needs steam -applaunch is researched in ProJict 9dd5509f.
+    ' Adapted from DIRT3VR launcher/Session.vb (0bb2fdf). F1 2020 accepts this direct start with SteamAppId set
+    ' (2026-12-01 runs); Steam must be running.
     Public Function DesktopStartInfo(context As InstallContext) As ProcessStartInfo
         Dim start As New ProcessStartInfo(Path.Combine(context.GameRoot, InstallContext.ExecutableName)) With {.UseShellExecute = False, .WorkingDirectory = context.GameRoot}
         For Each key In start.Environment.Keys.Where(Function(k) k.StartsWith("F12020VR_", StringComparison.OrdinalIgnoreCase)).ToArray()
@@ -12,10 +14,14 @@ Public Module Session
         Return start
     End Function
 
-    ' A desktop launch changes no game files, so it needs no recovery journal yet.
+    ' A desktop launch changes no game files, so it needs no recovery journal.
     Public Function LaunchDesktop(context As InstallContext, settings As LauncherSettings) As Process
         If settings.SkipStartupMovies Then Throw New IOException("Startup logo skipping is not available yet.")
         context.RequireClosed() : context.ValidateGame()
+        Dim files As New SessionFiles(context)
+        If files.Pending Then Throw New IOException("Files from a VR session have not been restored yet. Choose Restore original files first.")
+        files.RequireProxySlot(Package.ProxyHashes(context))
+        If File.Exists(files.ProxyPath) Then Throw New IOException("F12020VR's proxy is still in the game folder. Choose Restore original files first.")
         settings.Save(context)
         Dim game = Process.Start(DesktopStartInfo(context))
         Try
@@ -41,3 +47,270 @@ Public Module Session
         End Try
     End Sub
 End Module
+
+' What the VR session process reports to the window that started it (session.json). From DiRT2VR
+' launcher/Session.vb SessionStatus (05d3cf9), with F1 2020's fields.
+Public Class SessionStatus
+    Public Property State As String = ""
+    Public Property Message As String = ""
+    ' The session process (F12020VR.exe --launch), not the game.
+    Public Property ProcessId As Integer
+    Public Property GameProcessId As Integer
+    Public Property StartupMessage As String = ""
+    Public Property GameWindowReady As Boolean
+    Public Property WindowClass As String = ""
+    Public Property LogFolder As String = ""
+    Public Property ErrorDetails As String = ""
+    Public Property UpdatedUtc As DateTime = DateTime.UtcNow
+
+    Public Shared Function PathFor(context As InstallContext) As String
+        Return IO.Path.Combine(context.UserRoot, "session.json")
+    End Function
+
+    Public Sub Save(path As String)
+        SafeFiles.NoLinks(path)
+        Directory.CreateDirectory(IO.Path.GetDirectoryName(path))
+        Dim temporary = path & "." & Guid.NewGuid().ToString("N") & ".tmp"
+        Try
+            Using stream As New FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                System.Text.Json.JsonSerializer.Serialize(stream, Me, SafeFiles.JsonOptions)
+                stream.Flush(True)
+            End Using
+            ' Replace works while the launcher window is reading the file.
+            If File.Exists(path) Then File.Replace(temporary, path, Nothing) Else File.Move(temporary, path)
+        Finally
+            If File.Exists(temporary) Then File.Delete(temporary)
+        End Try
+    End Sub
+
+    Public Shared Function Read(path As String) As SessionStatus
+        Try
+            Using stream As New FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete)
+                Return System.Text.Json.JsonSerializer.Deserialize(Of SessionStatus)(stream, SafeFiles.JsonOptions)
+            End Using
+        Catch ex As FileNotFoundException
+            Return Nothing
+        Catch ex As DirectoryNotFoundException
+            Return Nothing
+        Catch ex As IOException When (ex.HResult And &HFFFF) = 32 OrElse (ex.HResult And &HFFFF) = 33
+            Return Nothing ' Replace holds the new file briefly; the next poll reads it.
+        Catch ex As System.Text.Json.JsonException
+            Return Nothing
+        End Try
+    End Function
+End Class
+
+' Options for one VR session; the command line (F12020VR.exe --launch) fills them.
+Public Class VrSessionOptions
+    ' The research proxy of a development build (payload/research), with the F12020VR_RESEARCH_* switches below.
+    Public Property Research As Boolean
+    Public Property ResearchEnvironment As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+    ' Lab runs: close the game after this long (Nothing: when the player closes it).
+    Public Property StopAfter As TimeSpan?
+    ' Lab runs: the native diagnostics log even when the launcher's logging is off.
+    Public Property Diagnostics As Boolean
+    ' Lab runs: another OpenXR runtime manifest (xr-sim, for one) and window size for this session only; the saved
+    ' settings stay as they are.
+    Public Property RuntimeManifest As String = ""
+    Public Property WindowWidth As Integer
+    Public Property WindowHeight As Integer
+End Class
+
+' One VR session, owned by a separate F12020VR.exe --launch process (DiRT2VR's design, 05d3cf9): it checks the
+' headset, journals and prepares the session files, starts F1 2020, waits until every F1 2020 process has closed and
+' restores the files, also when the launcher window was closed meanwhile.
+Public Class VrSession
+    ' Held while a session or a file restore runs; Global\F12020VR.Session only marks a running launcher for Setup.
+    Public Const LockName As String = "Global\F12020VR.SessionOwner"
+    Private ReadOnly context As InstallContext
+    Private ReadOnly options As VrSessionOptions
+    Private ReadOnly status As New SessionStatus With {.ProcessId = Environment.ProcessId}
+
+    Public Sub New(value As InstallContext, Optional sessionOptions As VrSessionOptions = Nothing)
+        context = value : options = If(sessionOptions, New VrSessionOptions())
+    End Sub
+
+    ' Whether a session or restore holds the lock now (another process).
+    Public Shared Function Running() As Boolean
+        Try
+            Using guard = Mutex.OpenExisting(LockName)
+                Return True
+            End Using
+        Catch ex As WaitHandleCannotBeOpenedException
+            Return False
+        Catch ex As UnauthorizedAccessException
+            Return True
+        End Try
+    End Function
+
+    ' Runs action while holding the session lock, or refuses when another session or restore has it.
+    Public Shared Sub Exclusive(action As Action)
+        Using guard As New Mutex(False, LockName)
+            Dim held As Boolean
+            Try
+                held = guard.WaitOne(0)
+            Catch ex As AbandonedMutexException
+                held = True
+            End Try
+            If Not held Then Throw New IOException("An F12020VR session or file restore is already running.")
+            Try
+                action()
+            Finally
+                guard.ReleaseMutex()
+            End Try
+        End Using
+    End Sub
+
+    ' Restores whatever an interrupted session left, through the file worker for the game folder.
+    Public Shared Sub Restore(context As InstallContext)
+        Dim files As New SessionFiles(context)
+        Dim expected = ""
+        If files.Pending Then expected = SafeFiles.ReadJson(Of SessionJournal)(files.JournalPath).ProxyHash
+        files.Recover(Sub() Worker.Invoke(context, "remove-proxy", expectedHash:=expected))
+    End Sub
+
+    Private Sub Report(state As String, message As String, Optional failure As Exception = Nothing)
+        status.State = state : status.Message = message : status.UpdatedUtc = DateTime.UtcNow
+        status.ErrorDetails = If(failure Is Nothing, "", failure.ToString())
+        Try
+            status.Save(SessionStatus.PathFor(context))
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            ' The window then reports the session process's exit instead.
+        End Try
+        Console.WriteLine(state & ": " & message)
+    End Sub
+
+    Private Sub Progress(message As String, Optional state As String = "Preparing")
+        status.StartupMessage = message
+        Report(state, message)
+    End Sub
+
+    Public Sub Run()
+        Exclusive(AddressOf RunLocked)
+    End Sub
+
+    Private Sub RunLocked()
+        Dim files As New SessionFiles(context)
+        Try
+            Progress("Checking the game installation…", "Checking")
+            context.ValidateGame() : context.RequireClosed()
+            If files.Pending Then
+                Progress("Restoring files from an interrupted session…", "Restoring")
+                Restore(context)
+            End If
+            Dim settings = LauncherSettings.Load(context)
+            If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
+            If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
+            settings.Validate()
+            Dim runtime = VrRuntime.Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
+            Dim layers = VrLayerPreferences.Load(context).Bypasses
+            Progress("Checking " & runtime.Name & " and the headset…", "Checking")
+            Dim headset = VrRuntime.ReadHeadsetAsync(context, settings, selectedRuntime:=runtime, layers:=layers).GetAwaiter().GetResult()
+            Dim logFolder = CreateLogFolder()
+            status.LogFolder = logFolder
+            Dim payload = If(options.Research, Package.ResearchProxyPayload, Package.ProxyPayload)
+            Dim proxyHash = SafeFiles.Hash(Package.Verified(context, payload))
+            File.WriteAllLines(Path.Combine(logFolder, "session.txt"), {
+                "launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "game=" & context.GameRoot, "runtime=" & runtime.Mode & " " & runtime.ManifestPath,
+                "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
+                "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
+                "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), "")})
+            Progress("Preparing game files…")
+            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight),
+                          Sub() Worker.Invoke(context, "install-proxy", payload:=payload))
+            Dim start = Session.DesktopStartInfo(context)
+            start.Environment("F12020VR_ACTIVE") = "1"
+            start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
+            start.Environment("F12020VR_LOG_DIR") = logFolder
+            start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath
+            VrApiLayers.Configure(start, layers)
+            If options.Research Then
+                For Each pair In options.ResearchEnvironment
+                    start.Environment(pair.Key) = pair.Value
+                Next
+            End If
+            Progress("Starting F1 2020…")
+            WaitForGame(start)
+            Progress("Restoring original files…", "Restoring")
+            If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then
+                Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
+            End If
+            Restore(context)
+            Report("Ready", "The VR session ended and the original files were restored.")
+        Catch ex As Exception
+            Dim message = ex.Message
+            If Not InstallContext.GameRunning() Then
+                Try
+                    Progress("Restoring files after the error…", "Restoring")
+                Catch
+                    ' A progress write must not prevent recovery.
+                End Try
+                Try
+                    Restore(context)
+                Catch recovery As Exception
+                    message &= Environment.NewLine & recovery.Message
+                End Try
+            Else
+                message &= Environment.NewLine & "F1 2020 is still running. Close it, then choose Restore original files."
+            End If
+            Report("Failed", message, ex)
+            Throw New IOException(message, ex)
+        End Try
+    End Sub
+
+    Private Function CreateLogFolder() As String
+        Dim folder = Path.Combine(context.UserRoot, "logs", DateTime.Now.ToString("yyyyMMdd-HHmmss", Globalization.CultureInfo.InvariantCulture))
+        Directory.CreateDirectory(folder)
+        Return folder
+    End Function
+
+    ' Until every F1 2020 process has closed. The first rendered window is reported once; a lab run's time limit
+    ' closes the game like its window's close button would, and ends it after 15 s if it doesn't close.
+    Private Sub WaitForGame(start As ProcessStartInfo)
+        Using game = Process.Start(start)
+            If game Is Nothing Then Throw New IOException("F1 2020 could not start.")
+            status.GameProcessId = game.Id
+            Progress("Waiting for the F1 2020 window…", "Running")
+            Dim started = Stopwatch.StartNew()
+            Dim closeRequested As Stopwatch = Nothing
+            Dim seen = False
+            Do
+                Thread.Sleep(250)
+                Dim running = InstallContext.GameRunning()
+                seen = seen OrElse running
+                If Not status.GameWindowReady AndAlso running Then
+                    Dim window = GameWindow.Find(game.Id)
+                    If window <> IntPtr.Zero Then
+                        status.GameWindowReady = True : status.WindowClass = GameWindow.WindowClass(window)
+                        Progress("F1 2020 is running. The original files are restored when it closes.", "Running")
+                    End If
+                End If
+                If Not running AndAlso (seen OrElse started.Elapsed > TimeSpan.FromSeconds(30)) Then Exit Do
+                If options.StopAfter.HasValue AndAlso started.Elapsed >= options.StopAfter.Value Then
+                    If closeRequested Is Nothing Then
+                        Progress("Closing F1 2020 (lab time limit)…", "Running")
+                        closeRequested = Stopwatch.StartNew()
+                        CloseGame(False)
+                    ElseIf closeRequested.Elapsed > TimeSpan.FromSeconds(15) Then
+                        CloseGame(True)
+                        closeRequested = Stopwatch.StartNew()
+                    End If
+                End If
+            Loop
+            If Not seen Then Throw New IOException("F1 2020 did not start. Check that Steam is running and that the game starts normally.")
+            If Not status.GameWindowReady Then Throw New IOException("F1 2020 closed before its window opened. Open logs for details.")
+        End Using
+    End Sub
+
+    Private Shared Sub CloseGame(kill As Boolean)
+        For Each game In Process.GetProcessesByName("F1_2020")
+            Using game
+                Try
+                    If kill Then game.Kill(True) Else game.CloseMainWindow()
+                Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception
+                    ' Already closing.
+                End Try
+            End Using
+        Next
+    End Sub
+End Class

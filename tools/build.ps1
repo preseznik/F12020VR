@@ -54,10 +54,26 @@ exit /b %errorlevel%
 if (!$NativeOnly) {
     & dotnet build "$root/launcher/F12020VR.vbproj" -c Release --nologo
     if ($LASTEXITCODE) { throw 'Launcher build failed.' }
+    # The development launcher runs from its build folder: the payload, the research proxy (never packaged) and
+    # an inventory like tools/package.ps1's sit beside it.
+    $dev = "$root/launcher/bin/Release/net10.0-windows/win-x64"
+    New-Item -ItemType Directory -Force -Path "$dev/payload/research" | Out-Null
+    Copy-Item -LiteralPath "$root/build/native/bin/d3d11.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$dev/payload" -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath "$root/build/native/bin/research/d3d11.dll") { Copy-Item -LiteralPath "$root/build/native/bin/research/d3d11.dll" -Destination "$dev/payload/research" }
+    Copy-Item -LiteralPath "$root/README.md" -Destination $dev
+    $files = @{}
+    Get-ChildItem -LiteralPath "$dev/payload" -Recurse -File | ForEach-Object {
+        $files[('payload/' + $_.FullName.Substring((Resolve-Path "$dev/payload").Path.Length + 1).Replace('\','/'))] = (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText("$dev/package.json", (@{ schema = 1; version = 'development'; channel = 'Development'; builtUtc = [DateTime]::UtcNow.ToString('o'); stereoVerified = $false; files = $files } | ConvertTo-Json -Depth 4), $utf8)
+    Write-Output "Development launcher: $dev/F12020VR.exe"
     if (!$SkipTests -and (Test-Path -LiteralPath "$root/tests/launcher")) {
         & dotnet run --project "$root/tests/launcher/LauncherTests.vbproj" -c Release -- --ui
         if ($LASTEXITCODE) { throw 'Launcher tests failed.' }
-        & $python -m unittest discover -s "$root/tests" -p 'test_*.py' -v
-        if ($LASTEXITCODE) { throw 'Diagnostic recovery tests failed.' }
+        if (Get-ChildItem -LiteralPath "$root/tests" -Recurse -Filter 'test_*.py' -ErrorAction SilentlyContinue) {
+            & $python -m unittest discover -s "$root/tests" -p 'test_*.py' -v
+            if ($LASTEXITCODE) { throw 'Diagnostic recovery tests failed.' }
+        }
     }
 }

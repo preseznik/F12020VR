@@ -43,7 +43,7 @@ endfunction()
 add_proxy(d3d11)
 # Research-only proxy for bounded desktop diagnostics; never packaged.
 add_proxy(d3d11_research)
-target_sources(d3d11_research PRIVATE src/research_patch.cpp)
+target_sources(d3d11_research PRIVATE src/research_patch.cpp src/research_observer_x64.asm)
 target_compile_definitions(d3d11_research PRIVATE F12020VR_RESEARCH_PATCHES)
 set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/research" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research")
 

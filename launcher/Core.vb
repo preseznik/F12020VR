@@ -188,6 +188,11 @@ Public Class LauncherSettings
     Public Property DiagnosticLogging As Boolean = False
     Public Property ExperimentalVrEnabled As Boolean = True
     Public Property VrRenderScale As Integer = 100
+    ' F1 2020's window during a VR session (windowed, journaled and restored afterwards). Until stereo rendering
+    ' sizes it from the headset, the player picks it (ProJict 4fc4a27b).
+    Public Shared ReadOnly VrWindowSizes As (Width As Integer, Height As Integer)() = {(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)}
+    Public Property VrWindowWidth As Integer = 1920
+    Public Property VrWindowHeight As Integer = 1080
     Public Property RecenterKey As Integer = RecenterShortcut.DefaultKey
     Public Property RecenterModifiers As Integer = 0
     ' True: recentering turns to face forward and keeps the horizon level (as in GRID2VR and DIRT3VR).
@@ -232,6 +237,7 @@ Public Class LauncherSettings
         If SteamRuntimeManifest Is Nothing OrElse SteamRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid SteamVR runtime path.")
         If VdxrRuntimeManifest Is Nothing OrElse VdxrRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid VDXR runtime path.")
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
+        If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
         If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
         Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)
         If toggleKey <> "" Then Throw New IOException(toggleKey)

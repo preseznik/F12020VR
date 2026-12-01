@@ -56,4 +56,6 @@ inline bool Parse(const std::string& text,std::vector<Patch>& patches) {
 // Installs the requested research traces and patches once, after the executable gate passed.
 // Apply refuses any patch outside the loaded image (SizeOfImage) before comparing bytes.
 void Apply(void (*log)(const char*,...));
+// Called after every observed Present: periodic summaries of the passive observers.
+void Tick(void (*log)(const char*,...));
 }

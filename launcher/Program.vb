@@ -1,22 +1,48 @@
 Imports System.Windows.Forms
 
-' Adapted from DIRT3VR launcher/Program.vb (0bb2fdf). The recovery workers and the windowless --launch
-' session return with the F1 2020 session design (ProJict 4fc4a27b); nothing here changes game files yet.
+' Adapted from DIRT3VR launcher/Program.vb (0bb2fdf), with DiRT2VR's session process and file worker
+' (launcher/Program.vb, 05d3cf9):
+'   F12020VR.exe                         the launcher window
+'   F12020VR.exe --launch                one VR session (started by the window; also usable from a shell, add --quiet)
+'   F12020VR.exe --restore               restore files an interrupted session left
+'   F12020VR.exe --worker <operation>    the game folder's proxy, retried elevated when access is denied
+'   --discover, --check-install, --check-uninstall, --probe-runtime   for Setup and diagnostics
+' Lab options of --launch: --stop-after <seconds>, --diagnostics, --window 1280x720, --runtime-manifest <json>
+' (xr-sim, for one), --research and --research-env NAME=VALUE (F12020VR_RESEARCH_* only; development builds carry
+' the research proxy). The saved settings stay as they are.
 Public Module Program
+    ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
+    Public Const CancelledLaunchExitCode As Integer = 1223
+
     <STAThread>
     Public Function Main(arguments As String()) As Integer
+        Dim quiet = arguments.Contains("--quiet") OrElse arguments.Contains("--worker")
         Try
             If arguments.Contains("--discover") Then
                 ' Setup asks for the detected game folder before choosing its destination.
                 SafeFiles.WriteAtomic(Argument(arguments, "--discover", Nothing), Text.Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(Discovery.GamePath())))
                 Return 0
             End If
-            Dim context As New InstallContext(Argument(arguments, "--game", Discovery.GamePath()))
-            If arguments.Contains("--check-install") OrElse arguments.Contains("--check-uninstall") Then
-                ' Setup and uninstall must not replace or remove the launcher mid-session.
-                If arguments.Contains("--check-install") Then context.ValidateGame()
-                If InstallContext.GameRunning() Then Throw New IOException("Close F1 2020 first.")
-                If arguments.Contains("--check-install") Then Console.WriteLine("Supported F1 2020 executable (Steam build 6711724). VR is not available in this build yet.")
+            Dim context As New InstallContext(Argument(arguments, "--game", Discovery.GamePath()), If(arguments.Contains("--worker"), Argument(arguments, "--owner-base", Nothing), Nothing))
+            If arguments.Contains("--worker") Then Return RunWorker(context, arguments)
+            If arguments.Contains("--check-install") Then
+                ' Setup must not replace the launcher mid-session or while files wait to be restored.
+                context.ValidateGame() : context.RequireClosed()
+                If VrSession.Running() Then Throw New IOException("An F12020VR session is running. Let it finish first.")
+                If New SessionFiles(context).Pending Then Throw New IOException("F12020VR still has files to restore from an earlier session. Open F12020VR and choose Restore original files, then install again.")
+                Console.WriteLine("Supported F1 2020 executable (Steam build 6711724).")
+                Return 0
+            End If
+            If arguments.Contains("--check-uninstall") Then
+                ' Uninstalling first restores whatever an interrupted session left.
+                context.RequireClosed()
+                If New SessionFiles(context).Pending Then VrSession.Exclusive(Sub() VrSession.Restore(context))
+                Return 0
+            End If
+            If arguments.Contains("--restore") Then
+                context.RequireClosed()
+                VrSession.Exclusive(Sub() VrSession.Restore(context))
+                Console.WriteLine("Original files restored.")
                 Return 0
             End If
             If arguments.Contains("--probe-runtime") Then
@@ -31,6 +57,10 @@ Public Module Program
                     settings.VdxrRuntimeManifest = Argument(arguments, "--manifest", settings.VdxrRuntimeManifest)
                 End If
                 Console.WriteLine(VrRuntime.ProbeAsync(context, settings).GetAwaiter().GetResult())
+                Return 0
+            End If
+            If arguments.Contains("--launch") Then
+                Call (New VrSession(context, SessionOptions(arguments))).Run()
                 Return 0
             End If
             Application.SetCompatibleTextRenderingDefault(False)
@@ -54,13 +84,64 @@ Public Module Program
                     ' The nonzero exit code still reports the failure to Setup.
                 End Try
             End If
-            If arguments.Any(Function(a) a.StartsWith("--check", StringComparison.Ordinal) OrElse a = "--probe-runtime" OrElse a = "--discover") Then
+            If quiet OrElse arguments.Any(Function(a) a.StartsWith("--check", StringComparison.Ordinal) OrElse a = "--probe-runtime" OrElse a = "--discover") Then
                 Console.Error.WriteLine(ex.Message)
             Else
                 MessageBox.Show(ex.Message, "F12020VR", MessageBoxButtons.OK, MessageBoxIcon.Error)
             End If
             Return 1
         End Try
+    End Function
+
+    Private Function RunWorker(context As InstallContext, arguments As String()) As Integer
+        Dim operation = Argument(arguments, "--worker", "")
+        Try
+            Worker.Run(context, operation, Argument(arguments, "--payload", ""), Argument(arguments, "--expect", ""))
+            Return 0
+        Catch ex As Exception
+            Dim failure = WorkerFailure.FromException(operation, arguments.Contains("--worker-elevated"), ex)
+            Dim token = Argument(arguments, "--worker-result", "")
+            If token <> "" Then
+                Try
+                    Dim path = WorkerFailure.ResultPath(context, token)
+                    SafeFiles.NoLinks(path)
+                    SafeFiles.SaveJson(path, failure)
+                Catch
+                    ' The launcher still reports the exit code.
+                End Try
+            End If
+            Return failure.ExitCode
+        End Try
+    End Function
+
+    Private Function SessionOptions(arguments As String()) As VrSessionOptions
+        Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics")}
+        Dim seconds = Argument(arguments, "--stop-after", "")
+        If seconds <> "" Then
+            Dim value As Integer
+            If Not Integer.TryParse(seconds, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 10 OrElse value > 86400 Then Throw New ArgumentException("--stop-after takes 10 to 86400 seconds.")
+            result.StopAfter = TimeSpan.FromSeconds(value)
+        End If
+        result.RuntimeManifest = Argument(arguments, "--runtime-manifest", "")
+        If result.RuntimeManifest <> "" AndAlso Not Path.IsPathFullyQualified(result.RuntimeManifest) Then Throw New ArgumentException("--runtime-manifest takes an absolute path.")
+        Dim window = Argument(arguments, "--window", "")
+        If window <> "" Then
+            Dim parts = window.Split("x"c)
+            Dim width, height As Integer
+            If parts.Length <> 2 OrElse Not Integer.TryParse(parts(0), width) OrElse Not Integer.TryParse(parts(1), height) OrElse Not LauncherSettings.VrWindowSizes.Contains((width, height)) Then
+                Throw New ArgumentException("--window takes one of " & String.Join(", ", LauncherSettings.VrWindowSizes.Select(Function(s) s.Width & "x" & s.Height)) & ".")
+            End If
+            result.WindowWidth = width : result.WindowHeight = height
+        End If
+        For i = 0 To arguments.Length - 2
+            If arguments(i) <> "--research-env" Then Continue For
+            Dim pair = arguments(i + 1)
+            Dim split = pair.IndexOf("="c)
+            If Not result.Research Then Throw New ArgumentException("--research-env needs --research.")
+            If split <= 0 OrElse Not pair.StartsWith("F12020VR_RESEARCH_", StringComparison.Ordinal) OrElse pair.Length > 600 Then Throw New ArgumentException("--research-env takes F12020VR_RESEARCH_NAME=value.")
+            result.ResearchEnvironment(pair.Substring(0, split)) = pair.Substring(split + 1)
+        Next
+        Return result
     End Function
 
     Private Function RunLauncher(context As InstallContext, instance As SingleInstance) As Integer

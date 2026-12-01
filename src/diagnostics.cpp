@@ -194,6 +194,9 @@ HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT fla
         if(!Observed(chain)) return result;
         auto& state = GetState();
         const auto count = ++state.presents;
+#if defined(F12020VR_RESEARCH_PATCHES)
+        research::Tick(Log);
+#endif
         if(FAILED(result)) ++state.failedPresents;
         LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
         double elapsed{};
