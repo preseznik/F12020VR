@@ -21,6 +21,11 @@ Public Class WindowPreferences
         Return If(joined.Length = 0, Nothing, joined)
     End Function
 
+    ' Whether this install saved a window yet (a new install starts in Simple view).
+    Public Shared Function Exists(context As InstallContext) As Boolean
+        Return File.Exists(IO.Path.Combine(context.UserRoot, "window-preferences.json"))
+    End Function
+
     Public Shared Function Load(context As InstallContext) As WindowPreferences
         Try
             Dim path = IO.Path.Combine(context.UserRoot, "window-preferences.json")

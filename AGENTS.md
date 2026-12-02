@@ -32,6 +32,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   see docs/research/render-boundary.md.
 - Every game file a session changes is journaled and restored (DIRT3VR's Recovery design).
 - Launcher sections are created with `LauncherLayout.Section` (collapsible, remembered).
+- The launcher follows GRID Autosport VR's look and layout (the user's choice, docs/source-baseline.md): tabs Launcher,
+  Graphics, Controls (VR, Driving, Seat) and Settings, two-column pages, and Simple view's Quick start, which borrows
+  Advanced's controls (`launcher/SimpleView.vb`; new installs open in Simple).
 
 ## Running the game
 
@@ -48,7 +51,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   TV cameras), `--steady-camera on|off` (the game's own G-force camera movement and shakes off in VR, for this session
   only; docs/research/camera-modifiers.md), `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
   `--benchmark cockpit|chase|chase_far|nose|pod|replay|cycle --track melbourne` (a journaled
-  benchmark file: straight into a race; the launcher writes the game's own camera names, docs/research/benchmark.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
+  benchmark file: straight into a race, AI-driven; the launcher writes the game's own camera names, docs/research/benchmark.md;
+  also `--weather light_rain --driver lewis_hamilton --grid 1 --cars 3 --laps 2 --once`), `--launch-mode normal|practice|race`
+  (Launcher > Session's direct start for this session only, the player driving: docs/research/direct-start.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
   can't capture D3D12 images), `--lab-recenter-at <s>` (a recenter request as a bound controller or wheel button makes,
   that long after the start; `session.txt` records whether the renderer took it), `--runtime-manifest <json>` (xr-sim x64:

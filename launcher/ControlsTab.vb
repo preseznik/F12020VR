@@ -73,8 +73,8 @@ Public NotInheritable Class ControlsTab
     End Function
 
     ' Recenter: the key, a controller or wheel button, the horizon; and the Toggle VR key.
-    Private Sub BuildRecenter(body As Control)
-        Dim section = LauncherLayout.Section(body, "Recenter")
+    Public Sub BuildRecenter(body As Control)
+        Dim section = LauncherLayout.Section(body, "VR shortcuts")
         LauncherLayout.Field(section, "Recenter key", Row("RecenterKeyRow", recenterKeyButton))
         section.Controls.Add(recenterNote)
         LauncherLayout.Field(section, "Controller / wheel button", Row("RecenterButtonRow", recenterDeviceButton, clearRecenterDevice))
@@ -106,7 +106,7 @@ Public NotInheritable Class ControlsTab
     End Sub
 
     ' The seat and HUD menu: each action's fixed key and Xbox button, and its wheel button (wheel.txt).
-    Private Sub BuildSeatMenu(body As Control)
+    Public Sub BuildSeatMenu(body As Control)
         Dim section = LauncherLayout.Section(body, "Seat and HUD menu")
         section.Controls.Add(Note("SeatMenuControlsNote", "In 3D the seat and HUD menu (Seat & HUD tab) works with the keyboard key and Xbox controller button shown beside each action. A wheel or button box can work it too: bind a button to each action here, or in the headset on the menu's Wheel page. Bind one to Open, save and close, and you can open the menu without the keyboard. The wheel's first hat moves without a binding; PgUp / PgDn (LB / RB) and − / + (LT / RT) set the HUD's distance and size."))
         For i = 0 To SeatMenuWheel.Names.Length - 1
@@ -125,7 +125,7 @@ Public NotInheritable Class ControlsTab
     End Sub
 
     ' Controllers: the live input window; driving bindings stay F1 2020's own.
-    Private Sub BuildControllers(body As Control)
+    Public Sub BuildControllers(body As Control)
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
         section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
@@ -154,6 +154,15 @@ Public NotInheritable Class ControlsTab
         settings.RecenterDevice = recenterDevice
         settings.RecenterKeepLevel = keepLevel.Checked
         settings.RememberControllers(names)
+    End Sub
+
+    ' A whole set of settings (a loaded profile, the defaults) into the keys and buttons shown; nothing is saved.
+    Public Sub Show(settings As LauncherSettings)
+        recenterKey = settings.RecenterKey : recenterModifiers = settings.RecenterModifiers
+        toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
+        recenterDevice = settings.RecenterDevice
+        keepLevel.Checked = settings.RecenterKeepLevel
+        UpdateLabels()
     End Sub
 
     ' After Save settings or Launch VR: writes the wheel buttons for the next session. Not while F1 2020 runs (the game

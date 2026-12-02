@@ -325,13 +325,27 @@ Public Class LauncherSettings
     Public Const OldDefaultToggleVrKey As Integer = 117
     Public Property ToggleVrKey As Integer = DefaultToggleVrKey
     Public Property ToggleVrModifiers As Integer
-    ' "normal" (F1 2020's menus). Direct sessions (benchmark-driven) are added with their research.
+    ' "normal" (F1 2020's menus), "practice" or "race": the direct start (DirectStart.vb), with Launch and Launch VR.
     Public Property LaunchMode As String = "normal"
+    Public Property DirectTrack As String = "melbourne"
+    Public Property DirectWeather As String = "clear"
+    Public Property DirectDriver As String = "sebastian_vettel"
+    Public Property DirectLaps As Integer = 3
+    Public Property DirectOpponents As Integer = 19
+    Public Property DirectGridSlot As Integer = 10
+    Public Property DirectCamera As String = "cockpit"
+    ' After the finish: F1 2020 quits (False), or starts the same session again (True).
+    Public Property DirectRepeat As Boolean
     ' Graphics > Performance (3D sessions, off by default: each trades looks for frame rate).
     ' The game's own cheaper modes for the car's reflection cube, its environment map and the mirrors (journaled).
     Public Property LighterReflections As Boolean
     ' Mirrors and reflections rendered on one game frame of each stereo pair only (experimental; shadows always render).
     Public Property SharedOncePerPair As Boolean
+    ' Anti-aliasing in 3D (ProJict 56032356, docs/research/each-eye.md): TAA, DLSS and checkerboard rendering take the
+    ' previous frame, the other eye's in 3D, so 3D sessions turn them off. CMAA2, F1 2020's own edge smoothing within
+    ' each frame, replaces them ("cmaa2", the default) unless the player turns it off ("off").
+    Public Shared ReadOnly VrAntiAliasingModes As String() = {"cmaa2", "off"}
+    Public Property VrAntiAliasing As String = "cmaa2"
     ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb), field -> choice id; an absent option
     ' keeps the game's own setting.
     Public Property VrGraphicsQuality As New Dictionary(Of String, String)
@@ -371,6 +385,7 @@ Public Class LauncherSettings
         If VdxrRuntimeManifest Is Nothing OrElse VdxrRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid VDXR runtime path.")
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
+        If Not VrAntiAliasingModes.Contains(VrAntiAliasing) Then Throw New IOException("Choose CMAA2 or Off for anti-aliasing in 3D.")
         If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then
             Throw New IOException("Choose a HUD distance of 0.15-20 m, a size of 10-200 %, sideways -100 to 100 cm and height -100 to 60 cm.")
         End If
@@ -386,7 +401,7 @@ Public Class LauncherSettings
         Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)
         If toggleKey <> "" Then Throw New IOException(toggleKey)
         If ToggleVrKey = 0 Then ToggleVrModifiers = 0
-        If LaunchMode <> "normal" Then Throw New IOException("Choose Normal launch.")
+        DirectStart.Validate(Me)
         VrGraphicsQuality = GraphicsCatalog.Current.Normalize(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         If VrFieldOfView < MinimumFieldOfView(VrHelmetView) OrElse VrFieldOfView > 100 Then
             Throw New IOException(If(VrHelmetView, "Choose a VR field of view from " & MinimumHelmetFieldOfView & "% to 100% for Helmet view.",

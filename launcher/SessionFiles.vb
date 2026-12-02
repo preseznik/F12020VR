@@ -148,15 +148,18 @@ Public Class SessionFiles
         End Select
     End Function
 
-    ' A lab benchmark: one track, the chosen onboard camera, looping until the session closes the game.
-    ' hardwareSettings: whether the file names hardware_settings_config.xml for the benchmark to load (the example does).
-    Public Shared Function LabBenchmark(camera As String, track As String, weather As String, cars As Integer, laps As Integer, Optional hardwareSettings As Boolean = True) As Byte()
+    ' A benchmark start (the lab's, and the direct start's): one track, the chosen onboard camera, the driver whose car is
+    ' followed (and, with the direct start, driven) and their grid slot; looping until the session closes the game, or
+    ' once. hardwareSettings: whether the file names hardware_settings_config.xml for the benchmark to load (the example
+    ' does). docs/research/benchmark.md, direct-start.md.
+    Public Shared Function LabBenchmark(camera As String, track As String, weather As String, cars As Integer, laps As Integer, Optional hardwareSettings As Boolean = True,
+                                        Optional driver As String = "sebastian_vettel", Optional gridSlot As Integer = 10, Optional repeat As Boolean = True) As Byte()
         Dim text = String.Format(Globalization.CultureInfo.InvariantCulture,
             "<?xml version=""1.0"" standalone=""yes"" ?>" & vbLf &
-            "<!-- F12020VR lab session (removed when the session ends) -->" & vbLf &
-            "<config infinite_loop=""true""" & If(hardwareSettings, " hardware_settings=""hardware_settings_config.xml""", "") & " show_fps=""false"" >" & vbLf &
-            "  <track name=""{0}"" laps=""{1}"" weather=""{2}"" num_cars=""{3}"" camera_mode=""{4}"" driver=""sebastian_vettel"" grid_pos=""10"" />" & vbLf &
-            "</config>" & vbLf, track, laps, weather, cars, BenchmarkCameraMode(camera))
+            "<!-- F12020VR session (removed when the session ends) -->" & vbLf &
+            "<config infinite_loop=""{7}""" & If(hardwareSettings, " hardware_settings=""hardware_settings_config.xml""", "") & " show_fps=""false"" >" & vbLf &
+            "  <track name=""{0}"" laps=""{1}"" weather=""{2}"" num_cars=""{3}"" camera_mode=""{4}"" driver=""{5}"" grid_pos=""{6}"" />" & vbLf &
+            "</config>" & vbLf, track, laps, weather, cars, BenchmarkCameraMode(camera), driver, gridSlot, If(repeat, "true", "false"))
         Return New UTF8Encoding(False).GetBytes(text)
     End Function
 
@@ -164,8 +167,10 @@ Public Class SessionFiles
     ' displayMode 0 = windowed, 1 = fullscreen, 2 = windowed fullscreen (F1_2020.exe's telemetry formatter at 228353).
     ' quality: Graphics > Quality's choices (GraphicsCatalog); effective: what the session runs with (the game's settings with
     ' those over them), to keep Lighter reflections from raising a lighter car reflections choice.
+    ' antiAliasing: LauncherSettings.VrAntiAliasing for 3D ("cmaa2" or "off"; "" leaves CMAA2 as the game has it).
     Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False, Optional lighterReflections As Boolean = False,
-                                     Optional quality As IDictionary(Of String, String) = Nothing, Optional effective As IDictionary(Of String, String) = Nothing) As IReadOnlyList(Of GraphicsChange)
+                                     Optional quality As IDictionary(Of String, String) = Nothing, Optional effective As IDictionary(Of String, String) = Nothing,
+                                     Optional antiAliasing As String = "") As IReadOnlyList(Of GraphicsChange)
         Dim number = Function(value As Integer) value.ToString(Globalization.CultureInfo.InvariantCulture)
         ' In priority order: the VR quality first, so that Lighter reflections and what 3D and the window need win on an
         ' attribute both set (Merge).
@@ -180,19 +185,27 @@ Public Class SessionFiles
             ' would mix the eyes, and dynamic resolution would change each eye's sharpness (ProJict 56032356).
             changes.AddRange({Change("antialiasing", "taa", "false"), Change("antialiasing", "dlss", "false"), Change("antialiasing", "checkerboard", "false"),
                               Change("postprocess", "motionBlur", "false"), Change("dynamicresolution_enabled", "value", "false")})
+            ' FidelityFX sharpening (cas) sharpens TAA's output: without TAA both eyes are black (lap 20261202-231505).
+            changes.Add(Change("antialiasing", "cas", "0"))
+            ' CMAA2 smooths edges within each frame, so it never mixes the eyes (about 3 % of the frame rate).
+            If antiAliasing <> "" Then changes.Add(Change("antialiasing", "cmaa2", If(antiAliasing = "cmaa2", "true", "false")))
             If lighterReflections Then
                 ' Graphics > Performance: the game's own cheaper modes (F1_2020_dx12.exe 128ecb0 / 128efe0 parse them). The
                 ' reflection cube renders one face per frame at half resolution instead of six at double, the environment
-                ' map and the two mirrors alternate frames, and the mirrors drop their high-detail, crowd and particles.
+                ' map alternates frames, and the mirrors drop their high-detail, crowd and particles.
                 ' Car reflections at Medium or below already have no cube and a smaller map: Lighter leaves them.
                 Dim car As String = Nothing
                 If effective Is Nothing OrElse Not effective.TryGetValue("CarReflections", car) OrElse Not {"ultralow", "low", "medium"}.Contains(car) Then
                     changes.AddRange({Change("vehicle_reflections", "cubeMapUpdateMode", "oneFacePerFrame"), Change("vehicle_reflections", "cubeMapScale", "1.0"),
                                       Change("vehicle_reflections", "envMapUpdateMode", "alternate"), Change("vehicle_reflections", "envMapScale", "1.0")})
                 End If
-                changes.AddRange({Change("mirrors", "mirrorsUpdateMode", "alternate"), Change("mirrors", "highDetailMirrors", "false"),
-                                  Change("mirrors", "crowdInMirrors", "false"), Change("mirrors", "particlesInMirrors", "false")})
+                changes.AddRange({Change("mirrors", "highDetailMirrors", "false"), Change("mirrors", "crowdInMirrors", "false"),
+                                  Change("mirrors", "particlesInMirrors", "false")})
             End If
+            ' Both mirrors every frame: with the game's "alternate" (one mirror a frame) and one eye a frame, a mirror shows
+            ' another mirror's picture in some frames and flickers between the eyes (ProJict 56032356; 18 % fewer frames
+            ' at VR Ultra on an RTX 4080 SUPER, docs/research/each-eye.md). Over the quality and Lighter reflections.
+            changes.Add(Change("mirrors", "mirrorsUpdateMode", "both"))
         End If
         Return Merge(changes)
     End Function

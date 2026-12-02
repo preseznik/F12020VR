@@ -4,7 +4,7 @@ Imports System.Windows.Forms
 ' The launcher window. Layout pieces from DIRT3VR (collapsible remembered sections, footer, appearance); the VR
 ' session runs in its own F12020VR.exe --launch process with a progress window, as in DiRT2VR (05d3cf9), so that
 ' closing this window never leaves game files changed.
-Public Class MainForm
+Partial Public Class MainForm
     Inherits LauncherForm
 
     Private ReadOnly context As InstallContext
@@ -32,6 +32,7 @@ Public Class MainForm
     ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb).
     Private vrQuality As QualityChoices
     Private ReadOnly qualityUndo As New Button With {.Name = "UndoQualityPreset", .Text = "Undo preset", .AutoSize = True, .Enabled = False}
+    Private ReadOnly antiAliasingChoice As New ComboBox With {.Name = "VrAntiAliasing", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private qualityBefore As Dictionary(Of String, String)
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
@@ -51,9 +52,19 @@ Public Class MainForm
     Private ReadOnly save As New Button With {.Name = "SaveSettings", .Text = "Save settings", .AutoSize = True}
     Private ReadOnly recover As New Button With {.Name = "RestoreOriginalFiles", .Text = "Restore original files", .AutoSize = True}
     Private ReadOnly logs As New Button With {.Name = "OpenLogs", .Text = "Open logs", .AutoSize = True}
-    Private ReadOnly about As New Button With {.Name = "HelpAbout", .Text = "Help / About", .AutoSize = True, .Anchor = AnchorStyles.Right Or AnchorStyles.Top}
+    Private ReadOnly about As New Button With {.Name = "HelpAbout", .Text = "?", .AutoSize = False, .Size = New Size(36, 36), .AccessibleName = "Help / About", .Margin = New Padding(0)}
+    ' Settings > Launcher preferences.
+    Private ReadOnly modernInterface As New AppearanceSwitch()
+    ' Graphics preset, where Quality settings' preset row goes.
+    Private presetSection As VerticalStack
+    ' Programmatic changes (the in-game menu's saved seat and HUD) that are not the player's unsaved edits.
+    Private quietChanges As Boolean
+    ' Launcher > Session's launch mode (DirectStart.vb).
+    Private ReadOnly directStart As New DirectStartPicker()
+    ' The settings as last saved (JSON), for "Replace the unsaved changes?" before a profile or the defaults.
+    Private savedSettings As String
     ' Shown when the startup check found a newer release (DIRT3VR's header notice); opens Help / About to install it.
-    Private ReadOnly updateNotice As New Button With {.Name = "UpdateAvailable", .AutoSize = True, .Visible = False, .Anchor = AnchorStyles.Right Or AnchorStyles.Top, .Margin = New Padding(0, 0, 8, 0)}
+    Private ReadOnly updateNotice As New Button With {.Name = "UpdateAvailable", .AutoSize = True, .Visible = False, .Margin = New Padding(0, 0, 8, 0)}
     Private ReadOnly tips As New ToolTip()
     Private ReadOnly lifetime As New Threading.CancellationTokenSource()
     Private availableUpdate As ReleaseUpdate
@@ -81,12 +92,13 @@ Public Class MainForm
             notice.Text = "Stored preferences could not be loaded: " & ex.Message & " They remain unchanged until you save."
         End Try
         LauncherAppearance.Modern = settings.ModernInterface
-        Text = "F12020VR " & BuildInfo.Version
+        ' GRID Autosport VR's window: "<name> — <channel>", 900 × 720.
+        Text = "F12020VR — " & BuildInfo.Channel
         Icon = LauncherArt.AppIcon()
         Font = New Font("Segoe UI", 10)
         AutoScaleMode = AutoScaleMode.Dpi
-        MinimumSize = New Size(600, 600)
-        ClientSize = New Size(820, 680)
+        MinimumSize = New Size(560, 540)
+        ClientSize = New Size(900, 720)
         StartPosition = FormStartPosition.CenterScreen
 
         Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Fill, .Padding = New Padding(20), .ColumnCount = 1, .RowCount = 5}
@@ -100,22 +112,27 @@ Public Class MainForm
         state.Margin = New Padding(0, 0, 0, 12)
         layout.Controls.Add(state, 0, 1)
 
-        ' Tabs (General, Graphics with Resolution and Performance, HUD); each page scrolls on its own.
-        Dim general = AddTabPage(tabs, "General")
-        BuildGame(general) : BuildVr(general) : BuildDiagnostics(general)
-        Dim graphicsTabs As New ModernTabs With {.Name = "GraphicsTabs", .Dock = DockStyle.Fill}
-        Dim graphicsPage As New TabPage("Graphics") With {.Name = "GraphicsPage", .UseVisualStyleBackColor = False, .Padding = New Padding(6)}
-        graphicsPage.Controls.Add(graphicsTabs) : tabs.TabPages.Add(graphicsPage)
-        BuildResolution(AddTabPage(graphicsTabs, "Resolution"))
-        BuildQuality(AddTabPage(graphicsTabs, "Quality"))
-        BuildPerformance(AddTabPage(graphicsTabs, "Performance"))
-        Dim seatAndHud = AddTabPage(tabs, "Seat & HUD")
-        BuildSeat(seatAndHud)
-        BuildHud(seatAndHud)
-        BuildControls(AddTabPage(tabs, "Controls"))
+        ' The tabs in GRID Autosport VR's order. Each page scrolls on its own; from 1060 px wide its sections stand in two
+        ' columns (ResponsiveColumns).
+        Dim launcherPage = AddColumnsPage(tabs, "Launcher")
+        BuildSession(launcherPage.First) : BuildBeforeLaunch(launcherPage.Second)
+        Dim graphics = AddColumnsPage(tabs, "Graphics")
+        BuildGraphicsPreset(graphics.First) : BuildVrRendering(graphics.First)
+        BuildHud(graphics.Second) : BuildVrScreen(graphics.Second) : BuildQuality(graphics.Second)
+        Dim controlsTabs = AddSubTabs(tabs, "Controls")
+        controlsTab = New ControlsTab(Me, context, settings, Sub(text) notice.Text = text, tips)
+        controlsTab.BuildRecenter(AddTabPage(controlsTabs, "VR"))
+        controlsTab.BuildControllers(AddTabPage(controlsTabs, "Driving"))
+        Dim seat = AddTabPage(controlsTabs, "Seat")
+        BuildSeat(seat) : controlsTab.BuildSeatMenu(seat)
+        Dim settingsPage = AddColumnsPage(tabs, "Settings")
+        BuildPaths(settingsPage.First) : BuildHeadsetCheck(settingsPage.First) : BuildCompatibility(settingsPage.First) : BuildDiagnostics(settingsPage.First)
+        BuildPreferences(settingsPage.Second) : BuildProfiles(settingsPage.Second)
         layout.Controls.Add(tabs, 0, 2)
         headers.AddRange(FindHeaders(tabs))
         NewFeatures.Apply(layout)
+        ' Simple view's Quick start page (SimpleView.vb) borrows controls from these tabs.
+        InitializeViews()
         For Each heading In headers
             AddHandler heading.CollapsedChanged, Sub() collapsedSectionTitles = WindowPreferences.JoinSections(headers.Where(Function(h) h.Collapsed).Select(Function(h) h.Title))
         Next
@@ -123,6 +140,7 @@ Public Class MainForm
         layout.Controls.Add(notice, 0, 3)
         layout.Controls.Add(New LauncherFooter(desktop, vr, save, recover, logs), 0, 4)
         Controls.Add(layout)
+        WatchForChanges(tabs)
 
         AddHandler desktop.Click, Sub() Run(Sub()
                                                 ReadSettings()
@@ -136,8 +154,8 @@ Public Class MainForm
                                             End Sub)
         AddHandler vr.Click, Sub() Run(AddressOf LaunchVr)
         AddHandler save.Click, Sub() Run(Sub()
-                                             ReadSettings() : settings.Save(context)
-                                             notice.Text = "Settings saved." & controlsTab.Commit()
+                                             ReadSettings() : settings.Save(context) : RememberSavedSettings()
+                                             notice.Text = "Settings saved. Settings profiles were not changed." & controlsTab.Commit()
                                          End Sub)
         AddHandler recover.Click, Async Sub() Await RestoreAsync(False)
         AddHandler logs.Click, Sub() Run(Sub() AboutForm.OpenFolder(Path.Combine(context.UserRoot, "logs")))
@@ -157,61 +175,38 @@ Public Class MainForm
                                            End Try
                                        End Sub
         AddHandler sessionWatch.Tick, Sub() WatchSession()
+        RememberSavedSettings()
         RefreshState()
     End Sub
 
-    ' The logo beside the name, with Help / About on the right.
+    ' GRID Autosport VR's header (LauncherHeader.cs): the logo and name, then on the right the channel and version, an
+    ' update notice when there is one, Simple | Advanced, and ? for Help / About (F1 opens it too).
     Private Function BuildHeader() As Control
-        Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4, .RowCount = 1, .Margin = New Padding(0, 0, 0, 12)}
+        Dim header As New TableLayoutPanel With {.Name = "LauncherHeader", .Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 6, .RowCount = 1, .Margin = New Padding(0, 0, 0, 8)}
         header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         header.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        header.Controls.Add(New PictureBox With {.Name = "Logo", .Image = LauncherArt.Logo(), .SizeMode = PictureBoxSizeMode.Zoom, .Size = New Size(84, 84), .Margin = New Padding(0, 0, 16, 0), .AccessibleName = "F12020VR logo"}, 0, 0)
-        Dim names As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Anchor = AnchorStyles.Left, .Margin = New Padding(0)}
-        names.Controls.Add(New Label With {.Text = "F12020VR", .Font = New Font("Segoe UI", 20, FontStyle.Bold), .AutoSize = True, .Margin = New Padding(0)})
-        names.Controls.Add(New Label With {.Name = "Subtitle", .Text = "VR for F1 2020 · version " & BuildInfo.Version & If(BuildInfo.Channel = "Experimental", " (Experimental)", ""), .AutoSize = True, .Margin = New Padding(2, 2, 0, 0)})
-        header.Controls.Add(names, 1, 0)
-        header.Controls.Add(updateNotice, 2, 0)
-        header.Controls.Add(about, 3, 0)
+        For column = 2 To 5
+            header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        Next
+        header.Controls.Add(New PictureBox With {.Name = "Logo", .Image = LauncherArt.Logo(), .SizeMode = PictureBoxSizeMode.Zoom, .Size = New Size(64, 64), .Margin = New Padding(0, 0, 12, 0), .AccessibleName = "F12020VR logo"}, 0, 0)
+        header.Controls.Add(New Label With {.Name = "Title", .Text = "F1 2020 VR", .Font = New Font("Segoe UI", 20, FontStyle.Bold), .AutoSize = False, .AutoEllipsis = True,
+                                            .Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleLeft, .MinimumSize = New Size(1, 44), .Margin = New Padding(0)}, 1, 0)
+        Dim channel As New Label With {.Name = "Channel", .Text = BuildInfo.Channel & " " & BuildInfo.Version, .Tag = "hint", .AutoSize = True, .Anchor = AnchorStyles.Right, .Margin = New Padding(8, 0, 8, 0)}
+        header.Controls.Add(channel, 2, 0)
+        updateNotice.Anchor = AnchorStyles.Right
+        header.Controls.Add(updateNotice, 3, 0)
+        viewPicker.Anchor = AnchorStyles.Right
+        header.Controls.Add(viewPicker, 4, 0)
+        about.Anchor = AnchorStyles.Right
+        tips.SetToolTip(about, "Help / About: instructions, version and updates (F1)")
+        header.Controls.Add(about, 5, 0)
         Return header
     End Function
 
-    Private Sub BuildGame(body As Control)
-        Dim section = LauncherLayout.Section(body, "Game")
-        LauncherLayout.Field(section, "Game folder", New Label With {.Text = context.GameRoot, .AutoSize = True, .Name = "GameFolder"})
-        LauncherLayout.Field(section, "Executable", New Label With {.Text = InstallContext.Dx12ExecutableName & " (DirectX 12), for play and VR.", .AutoSize = True})
-    End Sub
-
-    Private Sub BuildVr(body As Control)
-        Dim section = LauncherLayout.Section(body, "VR")
-        For Each mode In RuntimeModes
-            runtimeChoice.Items.Add(If(mode = "system", VrRuntime.SystemName, If(mode = "other", VrRuntime.OtherName, VrRuntime.Label(mode))))
-        Next
-        runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, settings.RuntimeMode))
-        LauncherLayout.StyleChoice(runtimeChoice, Me)
-        LauncherLayout.Field(section, "OpenXR runtime", runtimeChoice)
-        LauncherLayout.Field(section, "Headset", runtimeCheck)
-        stereo.Checked = settings.VrStereo
-        LauncherLayout.Field(section, "3D", stereo)
-        ' Per-part 3D: the cockpit is always 3D with the box above; the other parts can stay on the flat screen.
-        vr3dCarViews.Checked = settings.Vr3dCarViews : vr3dCinematic.Checked = settings.Vr3dCinematic
-        Dim parts As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Margin = New Padding(0)}
-        parts.Controls.Add(vr3dCarViews) : parts.Controls.Add(vr3dCinematic)
-        LauncherLayout.Field(section, "3D views", parts)
-        section.Controls.Add(New Label With {.Name = "Vr3dNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "The cockpit and T-cam are 3D whenever 3D is on. Intro videos, menus and loading screens stay on the flat screen in front of you, and so do the nose and chase cameras or replays' TV cameras when their box is off. The Toggle VR key (Controls) switches between 3D and the flat screen at any time."})
-        vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
-        AddHandler stereo.CheckedChanged, Sub()
-                                              vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
-                                          End Sub
-        steadyCamera.Checked = settings.VrSteadyCamera
-        LauncherLayout.Field(section, "Camera", steadyCamera)
-        section.Controls.Add(New Label With {.Name = "SteadyCameraNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "F1 2020 moves its onboard cameras by itself with G-forces, cornering, speed, kerbs, bumps and hits. In the headset your own head moves the view, so VR sessions turn this off for the whole session. Normal Launch keeps the game's own camera."})
-        skipVideos.Checked = settings.SkipIntroVideos
-        LauncherLayout.Field(section, "Videos", skipVideos)
-    End Sub
+    ' A short paragraph under a section's fields.
+    Private Shared Function Info(name As String, text As String) As Label
+        Return New Label With {.Name = name, .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False, .Text = text}
+    End Function
 
     ' A tab page with its own scrolling stack of sections.
     Private Shared Function AddTabPage(owner As TabControl, title As String) As VerticalStack
@@ -222,9 +217,71 @@ Public Class MainForm
         Return body
     End Function
 
-    ' Graphics > Resolution: the 3D render size and the flat screen's window.
-    Private Sub BuildResolution(body As Control)
-        Dim section = LauncherLayout.Section(body, "Resolution")
+    ' A tab page whose sections stand in two columns on wide windows.
+    Private Shared Function AddColumnsPage(owner As TabControl, title As String) As ResponsiveColumns
+        Dim columns As New ResponsiveColumns()
+        AddTabPage(owner, title).Controls.Add(columns)
+        Return columns
+    End Function
+
+    ' A tab page holding its own row of tabs (Controls: VR, Driving, Seat).
+    Private Shared Function AddSubTabs(owner As TabControl, title As String) As ModernTabs
+        Dim inner As New ModernTabs With {.Name = title.Replace(" ", "") & "Tabs", .Dock = DockStyle.Fill}
+        Dim page As New TabPage(title) With {.Name = title.Replace(" ", "") & "Page", .UseVisualStyleBackColor = False, .Padding = New Padding(6)}
+        page.Controls.Add(inner) : owner.TabPages.Add(page)
+        Return inner
+    End Function
+
+    ' Launcher > Session: what Launch VR shows in 3D, and the videos it skips.
+    Private Sub BuildSession(body As Control)
+        Dim section = LauncherLayout.Section(body, "Session")
+        directStart.Build(section, Me)
+        directStart.Show(settings)
+        section.Controls.Add(Info("DirectStartNote", "Practice and Race start F1 2020 straight on the grid at the chosen track, with Launch and with Launch VR, through the game's own benchmark start: F12020VR leaves the chosen driver's car to you, and the other cars race it. The car uses its default setup and your controls from F1 2020's Controls menu. After the finish F1 2020 quits, or starts the same session again. The race's results and screenshots that the benchmark start saves are removed afterwards. Normal opens the game's menus for careers, Grand Prix, Time Trial and multiplayer."))
+        stereo.Checked = settings.VrStereo
+        LauncherLayout.Field(section, "3D", stereo)
+        ' Per-part 3D: the cockpit is always 3D with the box above; the other parts can stay on the flat screen.
+        vr3dCarViews.Checked = settings.Vr3dCarViews : vr3dCinematic.Checked = settings.Vr3dCinematic
+        LauncherLayout.Field(section, "3D views", vr3dCarViews)
+        LauncherLayout.Field(section, "", vr3dCinematic)
+        section.Controls.Add(Info("Vr3dNote", "The cockpit and T-cam are 3D whenever 3D is on. Intro videos, menus and loading screens stay on the flat screen in front of you, and so do the nose and chase cameras or replays' TV cameras when their box is off. The Toggle VR key (Controls > VR) switches between 3D and the flat screen at any time."))
+        vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
+        AddHandler stereo.CheckedChanged, Sub()
+                                              vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
+                                          End Sub
+        skipVideos.Checked = settings.SkipIntroVideos
+        LauncherLayout.Field(section, "Videos", skipVideos)
+        section.Controls.Add(Info("SkipVideosNote", "Skips F1 2020's intro logos and the videos between menus, in VR and with Launch. The game's files come back when it closes."))
+    End Sub
+
+    ' Launcher > Before you launch (GRID Autosport VR's notes column).
+    Private Sub BuildBeforeLaunch(body As Control)
+        Dim section = LauncherLayout.Section(body, "Before you launch")
+        section.Controls.Add(Info("BeforeLaunchNote",
+            "Start your headset's software first: Virtual Desktop for VDXR, or SteamVR with the headset connected. Then choose Launch VR. F1 2020 opens on a flat screen in front of you for its menus; races are in head-tracked 3D." & vbCrLf & vbCrLf &
+            "Sit as you drive and press the recenter key (F11 unless you changed it under Controls > VR) to centre the view. In 3D, Tab or the left-stick click opens the seat and HUD menu." & vbCrLf & vbCrLf &
+            "Launch starts F1 2020 on the monitor as usual. Either way F12020VR puts the game's files back when the game closes; Restore original files does it by hand after a crash."))
+    End Sub
+
+    ' Graphics > Graphics preset: the VR quality preset (moved here from Quality settings), Recommend for this PC and the
+    ' last 3D session's measurement.
+    Private Sub BuildGraphicsPreset(body As Control)
+        presetSection = LauncherLayout.Section(body, "Graphics preset")
+        presetSection.Controls.Add(qualityUndo)
+        presetSection.Controls.Add(lastSession)
+        Dim buttons As New FlowLayoutPanel With {.Name = "RecommendButtons", .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)}
+        buttons.Controls.Add(recommendButton) : buttons.Controls.Add(undoRecommend)
+        LauncherLayout.Field(presetSection, "Recommend", buttons)
+        presetSection.Controls.Add(Info("RecommendNote", "Reads the last 3D session's measured frame rate. If that session ran the same 3D field of view, VR quality, anti-aliasing and performance settings, then when the GPU held the frame rate back it turns on Lighter mirrors and car reflections, brings heavier options down to VR Balanced, or lowers the 3D render scale (below 80%, VR Performance first); when the GPU had plenty to spare it raises the scale a step; when the CPU was the limit it lowers crowd, mirrors, particles and ground cover a step (a lower scale wouldn't help). One kind of change at a time. It changes only the controls: Undo brings them back, and nothing is kept until Save settings or Launch VR."))
+        AddHandler recommendButton.Click, Sub() RecommendGraphics()
+        AddHandler undoRecommend.Click, Sub() UndoRecommendation()
+        UpdateLastSession()
+    End Sub
+
+    ' Graphics > VR rendering: the 3D render size and field of view, anti-aliasing, the steady camera and the performance
+    ' options (docs/research/performance.md, each-eye.md, camera-modifiers.md).
+    Private Sub BuildVrRendering(body As Control)
+        Dim section = LauncherLayout.Section(body, "VR rendering")
         For Each item In LauncherSettings.VrRenderScales
             scaleChoice.Items.Add(item & "%")
         Next
@@ -232,56 +289,61 @@ Public Class MainForm
         scaleChoice.SelectedIndex = If(scaleIndex >= 0, scaleIndex, Array.IndexOf(LauncherSettings.VrRenderScales, 100))
         LauncherLayout.StyleChoice(scaleChoice, Me)
         LauncherLayout.Field(section, "3D render scale", scaleChoice)
-        section.Controls.Add(New Label With {.Name = "VrRenderScaleNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "In 3D, F1 2020 renders at the headset's per-eye resolution times this scale (Check runtime and headset shows it). Lower it for a higher frame rate."})
+        section.Controls.Add(Info("VrRenderScaleNote", "In 3D, F1 2020 renders at the headset's per-eye resolution times this scale (Settings > Headset check shows it). Lower it for a higher frame rate."))
         fieldOfView = New ValueSlider("VrFieldOfView", LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100,
                                       Math.Clamp(settings.VrFieldOfView, LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100), " %")
         LauncherLayout.Field(section, "3D field of view", fieldOfView)
         helmetView.Checked = settings.VrHelmetView
         helmetView.Enabled = settings.VrHelmetView OrElse fieldOfView.Value < 100
         section.Controls.Add(helmetView)
-        section.Controls.Add(New Label With {.Name = "VrFieldOfViewNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Below 100 % the edges of each eye's view are cut off and F1 2020 renders that many fewer pixels, without stretching the picture, for a higher frame rate. Helmet view cuts only the top and bottom, like looking out of a helmet, and goes down to 50 %; without it the field of view stops at 70 %."})
+        section.Controls.Add(Info("VrFieldOfViewNote", "Below 100 % the edges of each eye's view are cut off and F1 2020 renders that many fewer pixels, without stretching the picture, for a higher frame rate. Helmet view cuts only the top and bottom, like looking out of a helmet, and goes down to 50 %; without it the field of view stops at 70 %."))
         AddHandler fieldOfView.ValueChanged, Sub() helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
         ' Helmet view goes down to 50 %; unticking it moves a lower value back up to 70 %.
         AddHandler helmetView.CheckedChanged, Sub()
                                                   fieldOfView.Minimum = LauncherSettings.MinimumFieldOfView(helmetView.Checked)
                                                   helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
                                               End Sub
+        antiAliasingChoice.Items.AddRange({"CMAA2", "Off"})
+        antiAliasingChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrAntiAliasingModes, settings.VrAntiAliasing))
+        LauncherLayout.StyleChoice(antiAliasingChoice, Me)
+        LauncherLayout.Field(section, "Anti-aliasing in 3D", antiAliasingChoice)
+        section.Controls.Add(Info("VrAntiAliasingNote", "In 3D each eye is its own game frame. TAA, DLSS, checkerboard rendering and FidelityFX sharpening build on the previous frame, which would be the other eye's, so 3D sessions turn them off. CMAA2 is F1 2020's own edge smoothing within each frame: it removes most stair-stepped edges for about 3 % of the frame rate. A higher 3D render scale also smooths edges, at a much higher cost. The flat screen keeps your own anti-aliasing."))
+        steadyCamera.Checked = settings.VrSteadyCamera
+        LauncherLayout.Field(section, "Camera", steadyCamera)
+        section.Controls.Add(Info("SteadyCameraNote", "F1 2020 moves its onboard cameras by itself with G-forces, cornering, speed, kerbs, bumps and hits. In the headset your own head moves the view, so VR sessions turn this off for the whole session. Normal Launch keeps the game's own camera."))
+        lighterReflections.Checked = settings.LighterReflections
+        LauncherLayout.Field(section, "Reflections", lighterReflections)
+        section.Controls.Add(Info("LighterReflectionsNote", "The car's reflections update one side per frame at half resolution, and the mirrors drop crowd, particles and extra detail. Mirrors and reflections are the most expensive part of each frame in 3D; in 3D both mirrors always update every frame, as taking turns made them flicker between the eyes."))
+        sharedOncePerPair.Checked = settings.SharedOncePerPair
+        LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
+        section.Controls.Add(Info("SharedOncePerPairNote", "Each stereo pair is two game frames. With this on, the mirrors and car reflections are drawn on one of them and the other eye reuses them (5 ms old). Shadows are always drawn for each eye."))
+    End Sub
+
+    ' Graphics > VR screen: the flat screen in the headset (menus, loading screens, the Toggle VR key's view).
+    Private Sub BuildVrScreen(body As Control)
+        Dim section = LauncherLayout.Section(body, "VR screen")
         For Each item In LauncherSettings.VrWindowSizes
             windowChoice.Items.Add(item.Width & " × " & item.Height)
         Next
         windowChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrWindowSizes, (settings.VrWindowWidth, settings.VrWindowHeight)))
         LauncherLayout.StyleChoice(windowChoice, Me)
         LauncherLayout.Field(section, "Game window", windowChoice)
-        section.Controls.Add(New Label With {.Name = "VrWindowNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."})
+        section.Controls.Add(Info("VrWindowNote", "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."))
     End Sub
 
-    ' Graphics > Performance: optional, each trades looks for frame rate in 3D (docs/research/performance.md).
-    Private Sub BuildPerformance(body As Control)
-        Dim section = LauncherLayout.Section(body, "Performance")
-        lighterReflections.Checked = settings.LighterReflections
-        LauncherLayout.Field(section, "Reflections", lighterReflections)
-        section.Controls.Add(New Label With {.Name = "LighterReflectionsNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "The car's reflections update one side per frame at half resolution, the mirrors take turns and drop crowd, particles and extra detail. Mirrors and reflections are the most expensive part of each frame in 3D."})
-        sharedOncePerPair.Checked = settings.SharedOncePerPair
-        LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
-        section.Controls.Add(New Label With {.Name = "SharedOncePerPairNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Each stereo pair is two game frames. With this on, the mirrors and car reflections are drawn on one of them and the other eye reuses them (5 ms old). Shadows are always drawn for each eye."})
-        BuildRecommendation(body)
-    End Sub
-
-    ' Graphics > Quality (DIRT3VR's VR quality): a VR preset or each of F1 2020's own options, for VR sessions only. The
-    ' graphics file is journaled and put back after the session; options left on Game setting keep the game's own.
+    ' Graphics > Quality settings (DIRT3VR's VR quality): F1 2020's own options for VR sessions only. The graphics file
+    ' is journaled and put back after the session; options left on Game setting keep the game's own. The preset picker
+    ' goes to Graphics preset.
     Private Sub BuildQuality(body As Control)
-        Dim section = LauncherLayout.Section(body, "VR quality")
-        section.Controls.Add(New Label With {.Name = "VrQualityNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "F1 2020's own graphics options, for VR sessions only: Game setting keeps what you set in the game, shown beside it. The VR presets are F12020VR's, from VR Ultra to VR Potato; in 3D each headset frame is two game frames, so mirrors, car reflections and crowd cost twice. Your settings come back when the game closes."})
+        Dim section = LauncherLayout.Section(body, "Quality settings")
+        section.Controls.Add(Info("VrQualityNote", "F1 2020's own graphics options, for VR sessions only: Game setting keeps what you set in the game, shown beside it. The presets (Graphics preset) are F12020VR's, from VR Ultra to VR Potato; in 3D each headset frame is two game frames, so mirrors, car reflections and crowd cost twice. Your settings come back when the game closes."))
         vrQuality = New QualityChoices(section, Me, "VrQuality")
         vrQuality.Values = settings.VrGraphicsQuality
         vrQuality.ShowGame(GraphicsCatalog.Current.ReadGame(context))
-        section.Controls.Add(qualityUndo)
+        ' The preset row leads Graphics preset, above Undo preset.
+        Dim presetRow = section.Controls.OfType(Of SettingRow)().First()
+        presetSection.Controls.Add(presetRow)
+        presetSection.Controls.SetChildIndex(presetRow, 1)
         AddHandler vrQuality.PresetApplying, Sub()
                                                  qualityBefore = vrQuality.Values : qualityUndo.Enabled = True
                                              End Sub
@@ -290,20 +352,6 @@ Public Class MainForm
                                           vrQuality.Values = qualityBefore : qualityBefore = Nothing : qualityUndo.Enabled = False
                                           notice.Text = "The VR quality options are back to how they were before the preset."
                                       End Sub
-    End Sub
-
-    ' Graphics > Performance > Recommendation (DIRT3VR's Recommend for this PC): from the last 3D session's measurement.
-    Private Sub BuildRecommendation(body As Control)
-        Dim section = LauncherLayout.Section(body, "Recommendation")
-        section.Controls.Add(lastSession)
-        Dim buttons As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = False, .Margin = New Padding(0)}
-        buttons.Controls.Add(recommendButton) : buttons.Controls.Add(undoRecommend)
-        LauncherLayout.Field(section, "3D frame rate", buttons)
-        section.Controls.Add(New Label With {.Name = "RecommendNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Reads the last 3D session's measured frame rate. If that session ran the same 3D field of view, VR quality and Performance settings, then when the GPU held the frame rate back it turns on Lighter mirrors and car reflections, brings heavier options down to VR Balanced, or lowers the 3D render scale (below 80%, VR Performance first); when the GPU had plenty to spare it raises the scale a step; when the CPU was the limit it lowers crowd, mirrors, particles and ground cover a step (a lower scale wouldn't help). One kind of change at a time. It changes only the controls: Undo brings them back, and nothing is kept until Save settings or Launch VR."})
-        AddHandler recommendButton.Click, Sub() RecommendGraphics()
-        AddHandler undoRecommend.Click, Sub() UndoRecommendation()
-        UpdateLastSession()
     End Sub
 
     Private Sub UpdateLastSession()
@@ -341,9 +389,9 @@ Public Class MainForm
         notice.Text = "The render scale, Lighter reflections and VR quality are back to how they were before the recommendation."
     End Sub
 
-    ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
+    ' Graphics > VR HUD: the HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
     Private Sub BuildHud(body As Control)
-        Dim section = LauncherLayout.Section(body, "HUD")
+        Dim section = LauncherLayout.Section(body, "VR HUD")
         hudFollow.Checked = settings.HudFollow
         LauncherLayout.Field(section, "Placement", hudFollow)
         hudDistance = New ValueSlider("HudDistance", 3, 400, Math.Clamp(settings.HudDistanceCm \ 5, 3, 400), " m", 20D)
@@ -354,13 +402,12 @@ Public Class MainForm
         LauncherLayout.Field(section, "Height", hudUp)
         hudRight = New ValueSlider("HudRight", -100, 100, Math.Clamp(settings.HudRight, -100, 100), " cm")
         LauncherLayout.Field(section, "Sideways", hudRight)
-        section.Controls.Add(New Label With {.Name = "HudNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "In 3D the game's HUD is shown on its own panel. Size 100 % makes the panel as wide as it is far away, so it keeps its size at any distance."})
+        section.Controls.Add(Info("HudNote", "In 3D the game's HUD is shown on its own panel. Size 100 % makes the panel as wide as it is far away, so it keeps its size at any distance. The seat and HUD menu (Tab in 3D) moves it live."))
     End Sub
 
-    ' The seat in 3D (src/vr_menu.h): 5 mm steps, within 50 cm; the in-game menu (Tab in 3D) moves it live.
+    ' Controls > Seat > Seat position (src/vr_menu.h): 5 mm steps, within 50 cm; the in-game menu (Tab in 3D) moves it live.
     Private Sub BuildSeat(body As Control)
-        Dim section = LauncherLayout.Section(body, "Seat")
+        Dim section = LauncherLayout.Section(body, "Seat position")
         Dim limit = LauncherSettings.SeatLimitMm \ 5
         seatUp = New ValueSlider("SeatUp", -limit, limit, Math.Clamp(settings.SeatUpMm \ 5, -limit, limit), " cm", 2D)
         LauncherLayout.Field(section, "Height", seatUp)
@@ -368,19 +415,13 @@ Public Class MainForm
         LauncherLayout.Field(section, "Forward", seatForward)
         seatRight = New ValueSlider("SeatRight", -limit, limit, Math.Clamp(settings.SeatRightMm \ 5, -limit, limit), " cm", 2D)
         LauncherLayout.Field(section, "Sideways", seatRight)
-        section.Controls.Add(New Label With {.Name = "SeatNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Moves your head in the car from where the headset was recentered. In 3D, Tab or the left-stick click opens the seat and HUD menu: arrows or the D-pad move the seat (with Shift or X held: sideways), H or Y goes to the next page, Enter or A saves. Wheel buttons can be bound on the menu's Wheel page."})
+        section.Controls.Add(Info("SeatNote", "Moves your head in the car from where the headset was recentered. In 3D, Tab or the left-stick click opens the seat and HUD menu: arrows or the D-pad move the seat (with Shift or X held: sideways), H or Y goes to the next page, Enter or A saves. Wheel buttons for the menu are below."))
     End Sub
 
-    ' Controls: recentering, the Toggle VR key, the seat menu's wheel buttons and the controllers (ControlsTab.vb).
-    Private Sub BuildControls(body As Control)
-        controlsTab = New ControlsTab(Me, context, settings, Sub(text) notice.Text = text, tips)
-        controlsTab.Build(body)
-    End Sub
-
-    ' A key for the Controls tab's recenter or Toggle VR key button while it waits for one.
+    ' A key for the Controls tab's recenter or Toggle VR key button while it waits for one; otherwise F1 opens Help.
     Protected Overrides Function ProcessCmdKey(ByRef msg As Message, keyData As Keys) As Boolean
         If controlsTab IsNot Nothing AndAlso controlsTab.CaptureKey(keyData) Then Return True
+        If keyData = Keys.F1 Then ShowAbout() : Return True
         Return MyBase.ProcessCmdKey(msg, keyData)
     End Function
 
@@ -396,21 +437,195 @@ Public Class MainForm
         Try
             If Not settings.ImportMenuFiles(context) Then Return
             settings.Save(context)
-            hudFollow.Checked = settings.HudFollow
-            hudDistance.Value = Math.Clamp(settings.HudDistanceCm \ 5, 3, 400) : hudSize.Value = Math.Clamp(settings.HudSize \ 5, 2, 40)
-            hudUp.Value = Math.Clamp(settings.HudUp, -100, 60) : hudRight.Value = Math.Clamp(settings.HudRight, -100, 100)
-            Dim limit = LauncherSettings.SeatLimitMm \ 5
-            seatUp.Value = Math.Clamp(settings.SeatUpMm \ 5, -limit, limit) : seatForward.Value = Math.Clamp(settings.SeatForwardMm \ 5, -limit, limit)
-            seatRight.Value = Math.Clamp(settings.SeatRightMm \ 5, -limit, limit)
+            quietChanges = True
+            Try
+                hudFollow.Checked = settings.HudFollow
+                hudDistance.Value = Math.Clamp(settings.HudDistanceCm \ 5, 3, 400) : hudSize.Value = Math.Clamp(settings.HudSize \ 5, 2, 40)
+                hudUp.Value = Math.Clamp(settings.HudUp, -100, 60) : hudRight.Value = Math.Clamp(settings.HudRight, -100, 100)
+                Dim limit = LauncherSettings.SeatLimitMm \ 5
+                seatUp.Value = Math.Clamp(settings.SeatUpMm \ 5, -limit, limit) : seatForward.Value = Math.Clamp(settings.SeatForwardMm \ 5, -limit, limit)
+                seatRight.Value = Math.Clamp(settings.SeatRightMm \ 5, -limit, limit)
+            Finally
+                quietChanges = False
+            End Try
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
             notice.Text = ex.Message
         End Try
+    End Sub
+
+    ' Settings > Paths and runtime.
+    Private Sub BuildPaths(body As Control)
+        Dim section = LauncherLayout.Section(body, "Paths and runtime")
+        LauncherLayout.Field(section, "Game folder", New Label With {.Text = context.GameRoot, .AutoSize = True, .Name = "GameFolder", .UseMnemonic = False})
+        LauncherLayout.Field(section, "Executable", New Label With {.Text = InstallContext.Dx12ExecutableName & " (DirectX 12), for play and VR.", .AutoSize = True, .Name = "GameExecutable"})
+        For Each mode In RuntimeModes
+            runtimeChoice.Items.Add(If(mode = "system", VrRuntime.SystemName, If(mode = "other", VrRuntime.OtherName, VrRuntime.Label(mode))))
+        Next
+        runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, settings.RuntimeMode))
+        LauncherLayout.StyleChoice(runtimeChoice, Me)
+        LauncherLayout.Field(section, "OpenXR runtime", runtimeChoice)
+        section.Controls.Add(Info("RuntimeNote", "VDXR connects through Virtual Desktop; SteamVR needs SteamVR running with the headset connected. The system default follows whichever OpenXR runtime your headset software made active."))
+    End Sub
+
+    ' Settings > Headset check: the runtime's headset and the per-eye size a 3D session would render.
+    Private Sub BuildHeadsetCheck(body As Control)
+        Dim section = LauncherLayout.Section(body, "Headset check")
+        LauncherLayout.Field(section, "Headset", runtimeCheck)
+        section.Controls.Add(Info("HeadsetCheckNote", "Starts the chosen OpenXR runtime briefly, without the game, and reports the headset and the per-eye resolution a 3D session renders at the current render scale."))
+    End Sub
+
+    ' Settings > VR compatibility: OpenXR add-ons (API layers) turned off for F1 2020 (VrLayerForms.vb).
+    Private Sub BuildCompatibility(body As Control)
+        Dim section = LauncherLayout.Section(body, "VR compatibility")
+        Dim manage As New Button With {.Name = "ManageLayerBypasses", .Text = "OpenXR add-ons…", .AutoSize = True}
+        AddHandler manage.Click, Sub()
+                                     Using dialog As New VrCompatibilityForm(context)
+                                         dialog.ShowDialog(Me)
+                                     End Using
+                                 End Sub
+        LauncherLayout.Field(section, "Add-ons", manage)
+        section.Controls.Add(Info("CompatibilityNote", "An OpenXR add-on that stops VR from starting can be turned off for F1 2020 only, when Launch VR offers it; here you see those and can turn them back on."))
     End Sub
 
     Private Sub BuildDiagnostics(body As Control)
         Dim section = LauncherLayout.Section(body, "Diagnostics")
         diagnostics.Checked = settings.DiagnosticLogging
         LauncherLayout.Field(section, "Logging", diagnostics)
+        section.Controls.Add(Info("DiagnosticsNote", "Writes the renderer's detailed log into each session's folder (Open logs). Leave it off unless you report a problem."))
+    End Sub
+
+    ' Settings > Launcher preferences: Modern interface (GRID Autosport VR's pill switch), applied at once.
+    Private Sub BuildPreferences(body As Control)
+        Dim section = LauncherLayout.Section(body, "Launcher preferences")
+        modernInterface.Checked = settings.ModernInterface
+        LauncherLayout.Field(section, "Modern interface", modernInterface)
+        AddHandler modernInterface.CheckedChanged, Sub()
+                                                       LauncherAppearance.Modern = modernInterface.Checked
+                                                       LauncherAppearance.Apply(Me)
+                                                   End Sub
+        section.Controls.Add(Info("ModernInterfaceNote", "Modern uses F12020VR's colours and follows Windows' light or dark mode; Classic uses Windows' own controls. High contrast always uses Windows' colours."))
+        Dim defaults As New Button With {.Name = "LauncherDefaults", .Text = "Restore launcher defaults…", .AutoSize = True}
+        AddHandler defaults.Click, Sub() RestoreDefaults()
+        LauncherLayout.Field(section, "Defaults", defaults)
+        section.Controls.Add(Info("LauncherDefaultsNote", "Resets every launcher choice on all tabs to its default. The VR runtime locations and your seat position are kept. Game files, settings profiles and saves are not changed, and nothing is saved until Save settings or Launch VR."))
+    End Sub
+
+    ' Settings > Settings profiles (DIRT3VR): named presets of the portable choices (SettingsProfiles.vb).
+    Private Sub BuildProfiles(body As Control)
+        Dim section = LauncherLayout.Section(body, "Settings profiles")
+        section.Controls.Add(New SettingsProfilePanel(context, AddressOf CurrentSettings, Function(profile) LoadSettingsProfile(profile, AddressOf ConfirmReplaceSettings)))
+    End Sub
+
+    ' The controls as settings, without saving them.
+    Private Function CurrentSettings() As LauncherSettings
+        ReadSettings()
+        Return LauncherDefaults.Copy(settings)
+    End Function
+
+    Private Sub RememberSavedSettings()
+        Try
+            savedSettings = System.Text.Json.JsonSerializer.Serialize(CurrentSettings())
+        Catch ex As IOException
+            savedSettings = Nothing
+        End Try
+    End Sub
+
+    Public Function HasUnsavedSettings() As Boolean
+        Try
+            Return savedSettings IsNot Nothing AndAlso savedSettings <> System.Text.Json.JsonSerializer.Serialize(CurrentSettings())
+        Catch ex As IOException
+            Return True
+        End Try
+    End Function
+
+    Private Function ConfirmReplaceSettings() As Boolean
+        Return ConfirmPrompt("Unsaved launcher settings", "Replace the unsaved changes in the launcher? Choose Cancel to keep them; you can save them as a profile first.")
+    End Function
+
+    ' Asks before replacing the controls (public so the launcher tests can answer it).
+    <System.ComponentModel.Browsable(False), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)>
+    Public Property ConfirmPrompt As Func(Of String, String, Boolean) = Function(caption, body) MessageBox.Show(Me, body, caption, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) = DialogResult.OK
+
+    ' Restore launcher defaults: like loading a profile, this changes the controls only; Save settings or Launch VR
+    ' keeps the result.
+    Public Function RestoreDefaults() As Boolean
+        Dim current As LauncherSettings
+        Try
+            current = CurrentSettings()
+        Catch ex As IOException
+            notice.Text = ex.Message
+            Return False
+        End Try
+        Dim replacement = LauncherDefaults.All(current)
+        If System.Text.Json.JsonSerializer.Serialize(replacement) = System.Text.Json.JsonSerializer.Serialize(current) Then
+            notice.Text = "The launcher's choices already use their defaults."
+            Return False
+        End If
+        Dim question = "Reset every launcher choice to its default: 3D, graphics and quality, the VR screen and HUD, the recenter and Toggle VR keys, the controller button, appearance and logging? The VR runtime locations and your seat position are kept." &
+                       If(HasUnsavedSettings(), " Your unsaved changes in the launcher are replaced.", "") &
+                       " Nothing is saved until you choose Save settings or Launch VR; game files and settings profiles are not changed."
+        If Not ConfirmPrompt("Restore launcher defaults", question) Then Return False
+        ShowSettings(replacement)
+        RefreshState()
+        notice.Text = "Launcher defaults restored. Use Save settings or Launch VR to keep them."
+        Return True
+    End Function
+
+    Public Function LoadSettingsProfile(profile As SettingsProfile, confirmReplace As Func(Of Boolean)) As Boolean
+        profile.Validate()
+        Dim current = CurrentSettings()
+        Dim replacement = profile.Settings.ApplyTo(current)
+        If HasUnsavedSettings() AndAlso System.Text.Json.JsonSerializer.Serialize(replacement) <> System.Text.Json.JsonSerializer.Serialize(current) AndAlso Not confirmReplace() Then Return False
+        ShowSettings(replacement)
+        RefreshState()
+        notice.Text = "Loaded profile: " & profile.Name & ". Use Save settings or Launch VR to keep these choices."
+        Return True
+    End Function
+
+    ' A whole set of settings into the controls (a loaded profile, the defaults); nothing is saved.
+    Private Sub ShowSettings(value As LauncherSettings)
+        runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, value.RuntimeMode))
+        windowChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrWindowSizes, (value.VrWindowWidth, value.VrWindowHeight)))
+        stereo.Checked = value.VrStereo : vr3dCarViews.Checked = value.Vr3dCarViews : vr3dCinematic.Checked = value.Vr3dCinematic
+        steadyCamera.Checked = value.VrSteadyCamera : skipVideos.Checked = value.SkipIntroVideos
+        lighterReflections.Checked = value.LighterReflections : sharedOncePerPair.Checked = value.SharedOncePerPair
+        antiAliasingChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrAntiAliasingModes, value.VrAntiAliasing))
+        Dim scaleIndex = Array.IndexOf(LauncherSettings.VrRenderScales, value.VrRenderScale)
+        scaleChoice.SelectedIndex = If(scaleIndex >= 0, scaleIndex, Array.IndexOf(LauncherSettings.VrRenderScales, 100))
+        helmetView.Checked = value.VrHelmetView
+        fieldOfView.Minimum = LauncherSettings.MinimumFieldOfView(value.VrHelmetView)
+        fieldOfView.Value = Math.Clamp(value.VrFieldOfView, fieldOfView.Minimum, 100)
+        helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
+        vrQuality.Values = value.VrGraphicsQuality
+        hudFollow.Checked = value.HudFollow
+        hudDistance.Value = Math.Clamp(value.HudDistanceCm \ 5, 3, 400) : hudSize.Value = Math.Clamp(value.HudSize \ 5, 2, 40)
+        hudUp.Value = Math.Clamp(value.HudUp, -100, 60) : hudRight.Value = Math.Clamp(value.HudRight, -100, 100)
+        Dim limit = LauncherSettings.SeatLimitMm \ 5
+        seatUp.Value = Math.Clamp(value.SeatUpMm \ 5, -limit, limit) : seatForward.Value = Math.Clamp(value.SeatForwardMm \ 5, -limit, limit)
+        seatRight.Value = Math.Clamp(value.SeatRightMm \ 5, -limit, limit)
+        diagnostics.Checked = value.DiagnosticLogging
+        modernInterface.Checked = value.ModernInterface
+        directStart.Show(value)
+        controlsTab.Show(value)
+    End Sub
+
+    ' "Unsaved changes" (GRID Autosport VR) once a setting changes after the window opened, until Save settings or a launch.
+    Private Sub WatchForChanges(root As Control)
+        For Each child As Control In root.Controls
+            If TypeOf child Is RadioButton Then Continue For ' Simple | Advanced is not a setting.
+            If TypeOf child Is CheckBox Then
+                AddHandler DirectCast(child, CheckBox).CheckedChanged, AddressOf SettingChanged
+            ElseIf TypeOf child Is ComboBox Then
+                AddHandler DirectCast(child, ComboBox).SelectedIndexChanged, AddressOf SettingChanged
+            ElseIf TypeOf child Is ValueSlider Then
+                AddHandler DirectCast(child, ValueSlider).ValueChanged, AddressOf SettingChanged
+            End If
+            WatchForChanges(child)
+        Next
+    End Sub
+
+    Private Sub SettingChanged(sender As Object, e As EventArgs)
+        If windowReady AndAlso Not quietChanges Then notice.Text = "Unsaved changes. Save settings or launch to keep them."
     End Sub
 
     Private Sub ReadSettings()
@@ -423,6 +638,7 @@ Public Class MainForm
         settings.SkipIntroVideos = skipVideos.Checked
         settings.LighterReflections = lighterReflections.Checked
         settings.SharedOncePerPair = sharedOncePerPair.Checked
+        settings.VrAntiAliasing = LauncherSettings.VrAntiAliasingModes(Math.Max(0, antiAliasingChoice.SelectedIndex))
         settings.HudFollow = hudFollow.Checked
         settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value
@@ -431,6 +647,8 @@ Public Class MainForm
         settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
         settings.VrGraphicsQuality = vrQuality.Values
         settings.DiagnosticLogging = diagnostics.Checked
+        settings.ModernInterface = modernInterface.Checked
+        directStart.Read(settings)
         controlsTab.Read(settings)
         settings.Validate()
     End Sub
@@ -477,7 +695,7 @@ Public Class MainForm
     End Sub
 
     Private Sub LaunchVr()
-        ReadSettings() : settings.Save(context)
+        ReadSettings() : settings.Save(context) : RememberSavedSettings()
         context.ValidateGame() : context.RequireClosed()
         If SessionActive Then Throw New IOException("A VR session is already running.")
         Dim wheelNote = controlsTab.Commit()
@@ -586,10 +804,17 @@ Public Class MainForm
 
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
         MyBase.OnFormClosing(e)
-        If e.Cancel OrElse Not windowReady Then Return
+        If e.Cancel Then Return
+        SaveWindowPreferences()
+    End Sub
+
+    ' The window's size, collapsed sections and Simple or Advanced view (never the settings themselves).
+    Private Sub SaveWindowPreferences()
+        If Not windowReady Then Return
         Dim normal = If(WindowState = FormWindowState.Normal, Size, RestoreBounds.Size)
         Dim preferences = WindowPreferences.Capture(normal, DeviceDpi, WindowState = FormWindowState.Maximized)
         preferences.CollapsedSections = collapsedSectionTitles
+        preferences.SimpleView = SimpleViewShown
         preferences.Save(context)
     End Sub
 

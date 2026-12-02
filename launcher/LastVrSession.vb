@@ -14,6 +14,8 @@ Public NotInheritable Class LastVrSession
     Public Property Fov As String = "100x100"
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
+    ' Anti-aliasing in 3D ("cmaa2" or "off"; "off" for sessions from before the choice, which had none).
+    Public Property AntiAliasing As String = "off"
     ' A lab run (--stop-after): never the player's last session.
     Public Property Lab As Boolean
     ' Graphics > Quality as the session ran it (the game's settings with the VR choices over them); Nothing when the
@@ -38,6 +40,7 @@ Public NotInheritable Class LastVrSession
             .SharedOncePerPair = values.TryGetValue("shared_once_per_pair", value) AndAlso value = "1",
             .Lab = values.TryGetValue("stop_after_s", value) AndAlso value <> ""}
         If values.TryGetValue("fov", value) AndAlso value <> "" Then result.Fov = value
+        If values.TryGetValue("vr_antialiasing", value) AndAlso value <> "" Then result.AntiAliasing = value
         If values.TryGetValue("vr_quality", value) Then result.VrQuality = GraphicsCatalog.Current.ParseValues(value)
         Return result
     End Function

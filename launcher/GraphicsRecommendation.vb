@@ -72,8 +72,8 @@ Public NotInheritable Class GraphicsRecommendation
         If Not measured.Usable OrElse measured.Scale < 50 OrElse measured.Scale > 300 Then Return New Result With {.Reason = "The last 3D session was too short to measure. " & AfterSession}
         Dim sameQuality = last.VrQuality IsNot Nothing AndAlso catalog.Format(last.VrQuality) = catalog.Format(currentQuality)
         If last.Fov <> LastVrSession.FovKey(current.VrFovWidth(), current.VrFovHeight()) OrElse last.LighterReflections <> current.LighterReflections OrElse
-           last.SharedOncePerPair <> current.SharedOncePerPair OrElse Not sameQuality Then
-            Return New Result With {.Reason = "The last 3D session ran with another 3D field of view, VR quality or Performance settings, so its frame rate doesn't tell how these would run. " & AfterSession}
+           last.SharedOncePerPair <> current.SharedOncePerPair OrElse last.AntiAliasing <> current.VrAntiAliasing OrElse Not sameQuality Then
+            Return New Result With {.Reason = "The last 3D session ran with another 3D field of view, VR quality, anti-aliasing or Performance settings, so its frame rate doesn't tell how these would run. " & AfterSession}
         End If
 
         Dim c = CultureInfo.CurrentCulture

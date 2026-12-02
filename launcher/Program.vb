@@ -142,6 +142,8 @@ Public Module Program
             If flat <> "none" AndAlso flat.Split(","c).Any(Function(part) part <> "car" AndAlso part <> "cinematic") Then Throw New ArgumentException("--flat-views takes none or car,cinematic (either or both).")
             result.FlatViews = If(flat = "none", "", flat)
         End If
+        result.LaunchMode = Argument(arguments, "--launch-mode", "")
+        If result.LaunchMode <> "" AndAlso Not DirectStart.Modes.Contains(result.LaunchMode) Then Throw New ArgumentException("--launch-mode takes normal, practice or race.")
         result.QualityPreset = Argument(arguments, "--quality", "")
         If result.QualityPreset <> "" AndAlso result.QualityPreset <> "game" AndAlso GraphicsCatalog.Current.PresetById(result.QualityPreset) Is Nothing Then
             Throw New ArgumentException("--quality takes game or " & String.Join(", ", GraphicsCatalog.Current.Presets.Select(Function(p) p.Id)) & ".")
@@ -174,13 +176,22 @@ Public Module Program
             result.BenchmarkTrack = Argument(arguments, "--track", result.BenchmarkTrack)
             If Not Text.RegularExpressions.Regex.IsMatch(result.BenchmarkTrack, "^[a-z_]{3,32}$") Then Throw New ArgumentException("--track takes a track name such as melbourne.")
             result.BenchmarkWeather = Argument(arguments, "--weather", result.BenchmarkWeather)
-            If result.BenchmarkWeather <> "clear" AndAlso result.BenchmarkWeather <> "wet" Then Throw New ArgumentException("--weather takes clear or wet.")
-            For Each item In {("--cars", 1, 20), ("--laps", 1, 5)}
+            If Not Text.RegularExpressions.Regex.IsMatch(result.BenchmarkWeather, "^[a-z_]{3,16}$") Then Throw New ArgumentException("--weather takes a weather name such as clear or light_rain.")
+            result.BenchmarkDriver = Argument(arguments, "--driver", result.BenchmarkDriver)
+            If Not Text.RegularExpressions.Regex.IsMatch(result.BenchmarkDriver, "^[a-z_]{3,40}$") Then Throw New ArgumentException("--driver takes a driver name such as sebastian_vettel.")
+            result.BenchmarkRepeat = Not arguments.Contains("--once")
+            For Each item In {("--cars", 1, 22), ("--laps", 1, 50), ("--grid", 1, 22)}
                 Dim text = Argument(arguments, item.Item1, "")
                 If text = "" Then Continue For
                 Dim value As Integer
                 If Not Integer.TryParse(text, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < item.Item2 OrElse value > item.Item3 Then Throw New ArgumentException(item.Item1 & " takes " & item.Item2 & " to " & item.Item3 & ".")
-                If item.Item1 = "--cars" Then result.BenchmarkCars = value Else result.BenchmarkLaps = value
+                If item.Item1 = "--cars" Then
+                    result.BenchmarkCars = value
+                ElseIf item.Item1 = "--laps" Then
+                    result.BenchmarkLaps = value
+                Else
+                    result.BenchmarkGridSlot = value
+                End If
             Next
         End If
         result.RuntimeManifest = Argument(arguments, "--runtime-manifest", "")
@@ -197,7 +208,7 @@ Public Module Program
         For i = 0 To arguments.Length - 2
             If arguments(i) <> "--graphics" Then Continue For
             Dim parts = arguments(i + 1).Split("|"c)
-            If parts.Length <> 3 OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(0), "^[a-z_]+(/[a-z_]+)*$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(1), "^[A-Za-z]+$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(2), "^[A-Za-z0-9.]{1,16}$") Then
+            If parts.Length <> 3 OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(0), "^[a-z_]+(/[a-z_]+)*$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(1), "^[A-Za-z][A-Za-z0-9]*$") OrElse Not Text.RegularExpressions.Regex.IsMatch(parts(2), "^[A-Za-z0-9.]{1,16}$") Then
                 Throw New ArgumentException("--graphics takes element|attribute|value, such as async_compute|enabled|false.")
             End If
             result.GraphicsChanges.Add(New GraphicsChange With {.Element = parts(0), .Attribute = parts(1), .Applied = parts(2)})

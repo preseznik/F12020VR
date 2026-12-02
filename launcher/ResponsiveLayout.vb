@@ -243,7 +243,15 @@ Public Class SettingRow
             Dim stacked = width < Px(Me, If(compact, 380, 590)) AndAlso Not TypeOf editor Is CheckBox
             Dim labelWidth = If(compact, Math.Min(Px(Me, 170), CInt(width * 0.4)), Math.Min(Px(Me, 215), width \ 2))
             Dim editorWidth = If(stacked, width, width - labelWidth - gap)
+            ' A button is the field's action, not a box to fill: it keeps its own width.
+            If TypeOf editor Is Button Then editorWidth = Math.Min(editorWidth, editor.GetPreferredSize(Size.Empty).Width)
             Dim editorHeight = If(TypeOf editor Is ValueSlider, Px(Me, DirectCast(editor, ValueSlider).LogicalHeight), editor.GetPreferredSize(New Size(editorWidth, 0)).Height)
+            If TypeOf editor Is CheckBox AndAlso Not TypeOf editor Is AppearanceSwitch Then
+                ' A long checkbox text wraps in a narrow column instead of being cut off (two-column pages).
+                Dim box = DirectCast(editor, CheckBox)
+                box.AutoSize = False
+                editorHeight = TextRenderer.MeasureText(box.Text, box.Font, New Size(Math.Max(1, editorWidth - Px(Me, 24)), 0), TextFormatFlags.WordBreak Or TextFormatFlags.NoPrefix).Height + Px(Me, 6)
+            End If
             editorHeight = Math.Max(Px(Me, 28), editorHeight)
             caption.Padding = If(isNewValue, New System.Windows.Forms.Padding(0, 0, NewFeatures.Gap(Me) + NewFeatures.Width(Font), 0), System.Windows.Forms.Padding.Empty)
             Dim labelHeight = TextRenderer.MeasureText(caption.Text, Font, New Size(Math.Max(1, If(stacked, width, labelWidth) - caption.Padding.Horizontal), 0), TextFormatFlags.WordBreak Or TextFormatFlags.NoPrefix).Height

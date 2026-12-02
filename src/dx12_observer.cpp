@@ -10,6 +10,7 @@
 #include "hud_redirect.h"
 #include "scene_constants.h"
 #include "steady_camera.h"
+#include "direct_start.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -129,6 +130,8 @@ void Initialize() {
             if(enabled) debug->EnableDebugLayer();
             Log("Research: D3D12 debug layer enabled=%u",unsigned(enabled));
         }
+        // Direct start (direct_start.h): the benchmark start with the player driving, in VR and on the monitor.
+        if(directstart::Requested()) directstart::Install(Log);
         // Steady camera in VR (steady_camera.h): the game's own camera movement and shakes off for the session.
         if(state.vr && steadycamera::Requested()) steadycamera::Install(Log);
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.

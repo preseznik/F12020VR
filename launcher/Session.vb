@@ -160,6 +160,24 @@ Public Class VrSessionOptions
     Public Property BenchmarkCars As Integer = 20
     Public Property BenchmarkLaps As Integer = 1
     Public Property BenchmarkHardwareSettings As Boolean = True
+    ' Lab runs: Launcher > Session's launch mode for this session only ("normal", "practice", "race"; "" = the saved one).
+    Public Property LaunchMode As String = ""
+    Public Property BenchmarkDriver As String = "sebastian_vettel"
+    Public Property BenchmarkGridSlot As Integer = 10
+    Public Property BenchmarkRepeat As Boolean = True
+
+    ' The benchmark file for these options, or Nothing without one.
+    Public Function BenchmarkFile() As Byte()
+        If BenchmarkCamera = "" Then Return Nothing
+        Return SessionFiles.LabBenchmark(BenchmarkCamera, BenchmarkTrack, BenchmarkWeather, BenchmarkCars, BenchmarkLaps, BenchmarkHardwareSettings, BenchmarkDriver, BenchmarkGridSlot, BenchmarkRepeat)
+    End Function
+
+    ' session.txt's benchmark line.
+    Public Function BenchmarkText() As String
+        If BenchmarkCamera = "" Then Return ""
+        Return BenchmarkCamera & " " & BenchmarkTrack & " " & BenchmarkWeather & " cars=" & BenchmarkCars & " laps=" & BenchmarkLaps &
+               " driver=" & BenchmarkDriver & " grid=" & BenchmarkGridSlot & If(BenchmarkRepeat, " repeat", " once")
+    End Function
 End Class
 
 ' One VR session, owned by a separate F12020VR.exe --launch process (DiRT2VR's design, 05d3cf9): it checks the
@@ -250,6 +268,7 @@ Public Class VrSession
             Dim settings = LauncherSettings.Load(context)
             ' What the in-game menu saved last time (the launcher window takes it in too when it sees a session end).
             If settings.ImportMenuFiles(context) Then settings.Save(context)
+            If options.LaunchMode <> "" Then settings.LaunchMode = options.LaunchMode
             If options.LabDx12 Then
                 RunStockDx12(files, settings)
                 Return
@@ -294,17 +313,23 @@ Public Class VrSession
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
                 "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
-                "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
+                "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
-                "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
+                "benchmark=" & options.BenchmarkText()})
             Progress("Preparing game files…")
-            Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
+            ' The lab's benchmark, or the player's direct start (Launcher > Session).
+            Dim direct = options.BenchmarkCamera = "" AndAlso settings.LaunchMode <> "normal"
+            Dim benchmark = If(options.BenchmarkFile(), DirectStart.File(settings))
+            Dim resultsBefore = DirectStart.ResultFiles(context)
+            Dim startedUtc = DateTime.UtcNow
+            File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"direct_start=" & If(direct, settings.LaunchMode & " " & settings.DirectTrack & " " & settings.DirectWeather & " " & settings.DirectDriver &
+                                                                                            " laps=" & settings.DirectLaps & " cars=" & DirectStart.Grid(settings).Cars & " grid=" & DirectStart.Grid(settings).Slot & " camera=" & settings.DirectCamera & If(settings.DirectRepeat, " repeat", " once"), "")})
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
             files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections,
-                                                                                                      settings.VrGraphicsQuality, quality).Concat(options.GraphicsChanges)),
+                                                                                                      settings.VrGraphicsQuality, quality, settings.VrAntiAliasing).Concat(options.GraphicsChanges)),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
@@ -329,6 +354,8 @@ Public Class VrSession
                 start.Environment.Remove("F12020VR_TOGGLE_KEY")
             End If
             If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
+            ' The direct start: the benchmark's followed car stays the player's (src/direct_start.h).
+            If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
@@ -365,6 +392,7 @@ Public Class VrSession
                 Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
             End If
             Restore(context)
+            If benchmark IsNot Nothing Then DirectStart.RemoveSessionResults(context, resultsBefore, startedUtc)
             Report("Ready", "The VR session ended and the original files were restored.")
         Catch ex As Exception
             Dim message = ex.Message
@@ -391,7 +419,7 @@ Public Class VrSession
     ' Whether a normal Launch has game changes to apply, so it runs as a session (proxy placed, files restored after).
     ' Without any, Launch starts the game as before and changes nothing.
     Public Shared Function DesktopNeedsSession(settings As LauncherSettings) As Boolean
-        Return settings.SkipIntroVideos
+        Return settings.SkipIntroVideos OrElse settings.LaunchMode <> "normal"
     End Function
 
     ' Normal Launch (ProJict 8f2c8569): DIRT3VR's desktop startup session. The DX12 proxy goes in for F12020VR's game
@@ -403,21 +431,34 @@ Public Class VrSession
         Dim proxyHash = SafeFiles.Hash(Package.Verified(context, payload))
         File.WriteAllLines(Path.Combine(status.LogFolder, "session.txt"), {"launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "mode=desktop",
             "game=" & context.GameRoot, "proxy=" & payload & " " & proxyHash, "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+            "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)),
+            "benchmark=" & options.BenchmarkText(),
             "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), "")})
         Progress("Preparing game files…")
+        ' The lab's benchmark, or the player's direct start (Launcher > Session), as for Launch VR.
+        Dim direct = options.BenchmarkCamera = "" AndAlso settings.LaunchMode <> "normal"
+        Dim benchmark = If(options.BenchmarkFile(), DirectStart.File(settings))
+        Dim resultsBefore = DirectStart.ResultFiles(context)
+        Dim startedUtc = DateTime.UtcNow
         files.Prepare(proxyHash, Package.ProxyHashes(context), New List(Of GraphicsChange)(), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
-                      Nothing, Package.ProxyName(payload))
+                      benchmark, Package.ProxyName(payload))
         Dim start = Session.DesktopStartInfo(context)
         start.Environment.Remove("F12020VR_ACTIVE")
         If settings.SkipIntroVideos Then start.Environment("F12020VR_SKIP_MOVIES") = "1" Else start.Environment.Remove("F12020VR_SKIP_MOVIES")
         If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
         start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics, "1", "0")
         start.Environment("F12020VR_LOG_DIR") = status.LogFolder
+        If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
+        If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
+        For Each pair In options.ResearchEnvironment
+            start.Environment(pair.Key) = pair.Value
+        Next
         Progress("Starting F1 2020…")
         WaitForGame(start)
         Progress("Restoring original files…", "Restoring")
         If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
         Restore(context)
+        If benchmark IsNot Nothing Then DirectStart.RemoveSessionResults(context, resultsBefore, startedUtc)
         Report("Ready", "F1 2020 closed and its original files were restored.")
     End Sub
 
@@ -430,7 +471,7 @@ Public Class VrSession
         File.WriteAllLines(Path.Combine(status.LogFolder, "session.txt"), {"lab=stock-dx12", "game=" & context.GameRoot,
             "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "benchmark=" & options.BenchmarkCamera & " " & options.BenchmarkTrack})
         Progress("Preparing game files…")
-        Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
+        Dim benchmark = options.BenchmarkFile()
         files.Prepare("", Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight).Concat(options.GraphicsChanges)), Sub()
                                                                                                                                                                             End Sub, benchmark)
         Dim start = Session.DesktopStartInfo(context)

@@ -4,7 +4,9 @@ Imports System.Runtime.CompilerServices
 Imports System.Windows.Forms
 Imports Microsoft.Win32
 
-' One presentation layer; controls, data and event handlers survive style changes.
+' One presentation layer; controls, data and event handlers survive style changes. The look is GRID Autosport VR's
+' (GRIDAUTOSPORTVR launcher/LauncherAppearance.cs, 73c8545): its red palette, red section headings and "hint" text, and
+' a filled red Launch VR (docs/source-baseline.md).
 Public Module LauncherAppearance
     Public Property Modern As Boolean
     Public ReadOnly Property Dark As Boolean
@@ -14,22 +16,22 @@ Public Module LauncherAppearance
     End Property
     Public ReadOnly Property Surface As Color
         Get
-            Return If(Dark, Color.FromArgb(28, 28, 25), Color.FromArgb(250, 249, 245))
+            Return If(Dark, Color.FromArgb(27, 26, 29), Color.FromArgb(249, 247, 247))
         End Get
     End Property
     Public ReadOnly Property Cell As Color
         Get
-            Return If(Dark, Color.FromArgb(42, 41, 35), Color.White)
+            Return If(Dark, Color.FromArgb(40, 38, 42), Color.White)
         End Get
     End Property
     Public ReadOnly Property Ink As Color
         Get
-            Return If(Dark, Color.FromArgb(236, 240, 242), Color.FromArgb(36, 30, 14))
+            Return If(Dark, Color.FromArgb(242, 238, 239), Color.FromArgb(36, 30, 32))
         End Get
     End Property
     Public ReadOnly Property Line As Color
         Get
-            Return If(Dark, Color.FromArgb(78, 76, 65), Color.FromArgb(195, 189, 171))
+            Return If(Dark, Color.FromArgb(79, 71, 76), Color.FromArgb(198, 184, 188))
         End Get
     End Property
     Public ReadOnly Property Accent As Color
@@ -38,8 +40,19 @@ Public Module LauncherAppearance
         End Get
     End Property
     Public Function AccentFor(darkTheme As Boolean) As Color
-        Return If(darkTheme, Color.FromArgb(255, 92, 92), Color.FromArgb(176, 20, 30)) ' F12020VR red (DIRT3VR used yellow).
+        Return If(darkTheme, Color.FromArgb(255, 119, 115), Color.FromArgb(179, 34, 34))
     End Function
+    ' A button's hover and pressed fills.
+    Public ReadOnly Property Hover As Color
+        Get
+            Return If(Dark, Color.FromArgb(67, 43, 47), Color.FromArgb(253, 231, 230))
+        End Get
+    End Property
+    Public ReadOnly Property Pressed As Color
+        Get
+            Return If(Dark, Color.FromArgb(89, 42, 48), Color.FromArgb(249, 211, 209))
+        End Get
+    End Property
     Private Class OriginalStyle
         Public Padding As Padding
         Public Flat As FlatStyle, Visual As Boolean
@@ -60,7 +73,8 @@ Public Module LauncherAppearance
                 ' Selectable status lines are read-only text that should look like labels, not input fields.
                 Dim inputCell = (TypeOf root Is TextBoxBase OrElse TypeOf root Is ListControl OrElse TypeOf root Is ListView) AndAlso Not TypeOf root Is SelectableStatusText
                 root.BackColor = If(inputCell, Cell, Surface)
-                root.ForeColor = Ink
+                ' Section headings and "hint" text (the channel beside the title) in the accent, as in GRID Autosport VR.
+                root.ForeColor = If(TypeOf root.Tag Is String AndAlso (CStr(root.Tag) = "section" OrElse CStr(root.Tag) = "hint"), Accent, Ink)
             Else
                 Dim inputSurface = (TypeOf root Is TextBoxBase OrElse TypeOf root Is ListControl OrElse TypeOf root Is ListView) AndAlso Not TypeOf root Is SelectableStatusText
                 root.BackColor = If(Dark AndAlso Not SystemInformation.HighContrast, Color.FromArgb(32, 32, 32), If(inputSurface, SystemColors.Window, SystemColors.Control))
@@ -70,7 +84,7 @@ Public Module LauncherAppearance
                 ' Headings stay flat text; only hover shows that they toggle.
                 Dim header = DirectCast(root, SectionHeader)
                 header.FlatAppearance.BorderSize = 0
-                header.FlatAppearance.MouseOverBackColor = If(styled, If(Dark, Color.FromArgb(64, 60, 42), Color.FromArgb(255, 243, 203)), Color.Empty)
+                header.FlatAppearance.MouseOverBackColor = If(styled, Hover, Color.Empty)
                 header.FlatAppearance.MouseDownBackColor = header.FlatAppearance.MouseOverBackColor
             ElseIf TypeOf root Is Button Then
                 Dim button = DirectCast(root, Button)
@@ -79,12 +93,13 @@ Public Module LauncherAppearance
                 button.UseVisualStyleBackColor = Not styled AndAlso original.Visual
                 If styled Then
                     button.BackColor = Cell : button.FlatAppearance.BorderColor = Line
-                    button.FlatAppearance.MouseOverBackColor = If(Dark, Color.FromArgb(64, 60, 42), Color.FromArgb(255, 243, 203))
-                    button.FlatAppearance.MouseDownBackColor = If(Dark, Color.FromArgb(80, 72, 40), Color.FromArgb(255, 230, 150))
-                    If button.Name = "LaunchVR" Then
-                        button.BackColor = Color.FromArgb(255, 213, 74) : button.ForeColor = Color.FromArgb(36, 30, 14)
-                        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(255, 224, 120)
-                        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(235, 188, 48)
+                    button.FlatAppearance.MouseOverBackColor = Hover
+                    button.FlatAppearance.MouseDownBackColor = Pressed
+                    If button.Name = "LaunchVr" Then
+                        button.BackColor = Color.FromArgb(198, 40, 40) : button.ForeColor = Color.White
+                        button.FlatAppearance.BorderColor = Color.FromArgb(198, 40, 40)
+                        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(170, 30, 30)
+                        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(140, 24, 24)
                     ElseIf button.Name = "SaveSettings" Then
                         button.FlatAppearance.BorderColor = Accent
                     End If
