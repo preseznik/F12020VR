@@ -18,7 +18,6 @@ Public Module Session
 
     ' A desktop launch changes no game files, so it needs no recovery journal.
     Public Function LaunchDesktop(context As InstallContext, settings As LauncherSettings) As Process
-        If settings.SkipStartupMovies Then Throw New IOException("Startup logo skipping is not available yet.")
         context.RequireClosed() : context.ValidateGame()
         Dim files As New SessionFiles(context)
         If files.Pending Then Throw New IOException("Files from a VR session have not been restored yet. Choose Restore original files first.")
@@ -134,6 +133,8 @@ Public Class VrSessionOptions
     Public Property LabCapture As Boolean
     ' Lab runs: the game pauses when it loses focus, as without F12020VR (a background lab race then opens the pause menu).
     Public Property NoBackgroundPlay As Boolean
+    ' Lab runs: the 3D render scale for this session only (50-150 %).
+    Public Property RenderScale As Integer
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
     Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
     Public Property BenchmarkCamera As String = ""
@@ -236,6 +237,7 @@ Public Class VrSession
             End If
             If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
             If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
+            If options.RenderScale > 0 Then settings.VrRenderScale = options.RenderScale
             settings.Validate()
             Dim runtime = VrRuntime.Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
             Dim layers = VrLayerPreferences.Load(context).Bypasses
@@ -254,7 +256,8 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+                "render_scale=" & settings.VrRenderScale, "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
@@ -269,6 +272,7 @@ Public Class VrSession
             If Not options.NoBackgroundPlay Then start.Environment("F12020VR_BACKGROUND_PLAY") = "1"
             If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
             If options.LabCapture Then start.Environment("F12020VR_LAB_CAPTURE") = "1"
+            If settings.SkipIntroVideos Then start.Environment("F12020VR_SKIP_MOVIES") = "1"
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
             start.Environment("F12020VR_LOG_DIR") = logFolder
             start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath

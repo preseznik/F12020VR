@@ -122,6 +122,12 @@ Public Module Program
         Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
                                                  .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture"),
                                                  .NoBackgroundPlay = arguments.Contains("--no-background-play")}
+        Dim scale = Argument(arguments, "--render-scale", "")
+        If scale <> "" Then
+            Dim percent As Integer
+            If Not Integer.TryParse(scale, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, percent) OrElse percent < 50 OrElse percent > 150 Then Throw New ArgumentException("--render-scale takes 50 to 150 (percent).")
+            result.RenderScale = percent
+        End If
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then
             Dim value As Integer

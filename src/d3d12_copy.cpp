@@ -214,6 +214,11 @@ void D3D12QueueCopy::Reset() noexcept {
 bool D3D12QueueCopy::Wait(uint64_t value) noexcept {
     if(!value || fence_->GetCompletedValue()>=value) return true;
     if(FAILED(fence_->SetEventOnCompletion(value,event_))) return false;
-    return WaitForSingleObject(event_,FenceTimeout)==WAIT_OBJECT_0 || fence_->GetCompletedValue()>=value;
+    LARGE_INTEGER start{},end{},frequency{};
+    QueryPerformanceCounter(&start);
+    const bool done=WaitForSingleObject(event_,FenceTimeout)==WAIT_OBJECT_0 || fence_->GetCompletedValue()>=value;
+    QueryPerformanceCounter(&end); QueryPerformanceFrequency(&frequency);
+    if(frequency.QuadPart) waitedMs_+=1000.0*double(end.QuadPart-start.QuadPart)/double(frequency.QuadPart);
+    return done;
 }
 }

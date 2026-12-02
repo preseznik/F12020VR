@@ -42,12 +42,12 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
   `--stop-after <s>`, `--window 1280x720` (the flat screen's size), `--stereo` / `--flat` (head-tracked 3D or the
   virtual screen, whatever the saved 3D setting; 3D renders at the headset's per-eye size times the render scale),
-  `--diagnostics`, `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
+  `--diagnostics` (with `XR timing` every 5 s), `--render-scale <50-150>`, `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
   `--benchmark cockpit --track melbourne` (a journaled
   benchmark file: straight into a race), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
   can't capture D3D12 images), `--runtime-manifest <json>` (xr-sim x64:
-  `build/xr-sim-x64/xrsim-x64.json`), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`. Outcome
+  `build/xr-sim-x64/xrsim-x64.json`), `--research-env F12020VR_RESEARCH_CAMERAS=1` (camera survey) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`. Outcome
   in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
   headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with
   `GRIDAUTOSPORTVR/.deps/xr-sim/tools/xrsim-shot.ps1 -Dir <that folder>` while the session runs.

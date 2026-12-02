@@ -54,7 +54,7 @@ std::atomic<float> sceneAspect{};
 std::atomic<uintptr_t> mainHandler{};
 std::atomic<unsigned> reports{};
 
-bool surveyOn{}; // diagnostics (F12020VR_DIAGNOSTICS=1): the camera survey and still periods
+bool surveyOn{}; // research (F12020VR_RESEARCH_CAMERAS=1): the camera survey, activity and still periods
 bool (*videoPlaying)() noexcept{}; // diagnostics: the video observer's state, when the proxy has one
 
 // The scenes the headset shows in 3D. Everything else (intro videos, menus, loading screens) stays on the virtual
@@ -260,8 +260,9 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
     static bool installed{};
     std::call_once(once,[&] {
         logger=log; observer=cameraObserver;
-        wchar_t diagnostics[8]{};
-        surveyOn=GetEnvironmentVariableW(L"F12020VR_DIAGNOSTICS",diagnostics,8)==1 && diagnostics[0]==L'1';
+        // Research only (F12020VR_RESEARCH_CAMERAS=1): it takes a lock on every camera command of every thread.
+        wchar_t research[8]{};
+        surveyOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERAS",research,8)==1 && research[0]==L'1';
         const auto& selected=Profiles[executable==Executable::Dx12 ? 1 : 0];
         imageBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         auto* target=reinterpret_cast<uint8_t*>(imageBase+selected.handlerRva);

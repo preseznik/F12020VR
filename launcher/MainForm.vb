@@ -16,6 +16,7 @@ Public Class MainForm
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving (intro videos, menus and loading screens stay on the flat screen)", .AutoSize = True}
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
+    Private ReadOnly skipVideos As New CheckBox With {.Name = "SkipIntroVideos", .Text = "Skip the intro logos and transition videos", .AutoSize = True}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
     Private hudDistance As ValueSlider
     Private hudSize As ValueSlider
@@ -155,6 +156,8 @@ Public Class MainForm
         LauncherLayout.Field(section, "Headset", runtimeCheck)
         stereo.Checked = settings.VrStereo
         LauncherLayout.Field(section, "3D", stereo)
+        skipVideos.Checked = settings.SkipIntroVideos
+        LauncherLayout.Field(section, "Videos", skipVideos)
         For Each item In LauncherSettings.VrRenderScales
             scaleChoice.Items.Add(item & "%")
         Next
@@ -202,6 +205,7 @@ Public Class MainForm
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
         settings.VrStereo = stereo.Checked
+        settings.SkipIntroVideos = skipVideos.Checked
         settings.HudFollow = hudFollow.Checked
         settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value

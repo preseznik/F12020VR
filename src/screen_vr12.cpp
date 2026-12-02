@@ -16,6 +16,7 @@
 #include "xr_runtime.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -66,6 +67,14 @@ struct ScreenState {
     D3D12Readback hudCapture;
     bool hudRedirected{},hudUsed{};
     unsigned drivingFrames{};
+    // Diagnostics: game frame times and waits, summarised every 5 s.
+    struct Timing {
+        LARGE_INTEGER frequency{},windowStart{},lastPresent{};
+        double frameSum{},frameMax{},headsetWait{},headsetWaitMax{},ourMs{},ourMax{};
+        unsigned frames{},waits{},lines{};
+        uint64_t pairsAtStart{},screenAtStart{};
+    } timing;
+    bool diagnostics{};
     unsigned captures{},waits{},restarts{};
     UINT imageWidth{},imageHeight{};
     uint64_t sequence{};
@@ -132,6 +141,7 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.attempted=true;
     state.settings=screen::Settings::Read(RuntimeLog);
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
+    state.diagnostics=screen::Flag(L"F12020VR_DIAGNOSTICS");
     {
         char text[64]{};
         const DWORD length=GetEnvironmentVariableA("F12020VR_HUD",text,sizeof(text));
@@ -158,6 +168,42 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     if(FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) || !state.copier.Initialize(device.Get(),queue)) { Stop(state,"copy-initialization"); return false; }
     state.device=device; state.queue=queue;
     return Open(state,back);
+}
+
+double Milliseconds(const ScreenState& state,const LARGE_INTEGER& from,const LARGE_INTEGER& to) noexcept {
+    return state.timing.frequency.QuadPart ? 1000.0*double(to.QuadPart-from.QuadPart)/double(state.timing.frequency.QuadPart) : 0.0;
+}
+
+// Diagnostics: one line every 5 s with the game's frame time (Present to Present), stereo pairs and screen frames a
+// second, the time waiting for the headset (xrWaitFrame) and for our GPU copies, and our own time in Present.
+void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEGER& end) noexcept {
+    auto& t=state.timing;
+    if(!state.diagnostics || t.lines>=400) return;
+    if(!t.frequency.QuadPart) { QueryPerformanceFrequency(&t.frequency); t.windowStart=start; t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted(); }
+    if(t.lastPresent.QuadPart) {
+        const double frame=Milliseconds(state,t.lastPresent,start);
+        t.frameSum+=frame; t.frameMax=std::max(t.frameMax,frame); ++t.frames;
+    }
+    t.lastPresent=start;
+    const double ours=Milliseconds(state,start,end);
+    t.ourMs+=ours; t.ourMax=std::max(t.ourMax,ours);
+    const double window=Milliseconds(state,t.windowStart,end);
+    if(window<5000.0 || !t.frames) return;
+    auto log=logger.load();
+    if(log) log("XR timing game_frame_ms avg=%.2f max=%.2f fps=%.1f pairs_per_s=%.1f screen_per_s=%.1f headset_wait_ms avg=%.2f max=%.2f copy_wait_ms=%.1f per_s ours_ms avg=%.2f max=%.2f",
+                t.frameSum/t.frames,t.frameMax,1000.0*t.frames/window,1000.0*double(state.pairs-t.pairsAtStart)/window,
+                1000.0*double(state.xr.ScreenSubmitted()-t.screenAtStart)/window,t.waits ? t.headsetWait/t.waits : 0.0,t.headsetWaitMax,
+                state.copier.TakeWaitedMs()*1000.0/window,t.ourMs/t.frames,t.ourMax);
+    ++t.lines;
+    t.windowStart=end; t.frameSum=t.frameMax=t.headsetWait=t.headsetWaitMax=t.ourMs=t.ourMax=0; t.frames=t.waits=0;
+    t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted();
+}
+
+void TimingWait(ScreenState& state,const LARGE_INTEGER& start) noexcept {
+    if(!state.diagnostics || !state.timing.frequency.QuadPart) return;
+    LARGE_INTEGER end{}; QueryPerformanceCounter(&end);
+    const double waited=Milliseconds(state,start,end);
+    state.timing.headsetWait+=waited; state.timing.headsetWaitMax=std::max(state.timing.headsetWaitMax,waited); ++state.timing.waits;
 }
 
 bool CaptureDue(const ScreenState& state,uint64_t frame) noexcept {
@@ -254,7 +300,9 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
     } else if(++state.drivingFrames<EnterStereoFrames) {
         return false; // The driving view must last a moment before 3D starts.
     }
+    LARGE_INTEGER waitStart{}; QueryPerformanceCounter(&waitStart);
     auto frame=state.xr.BeginFrame(++state.sequence);
+    TimingWait(state,waitStart);
     if(!frame) {
         if(state.xr.Exiting()) Stop(state,"runtime-unavailable");
         return false; // Not centred yet: the screen path waits too.
@@ -286,6 +334,11 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         }
         if(GetCurrentThreadId()!=state.ownerThread || !screen::GameWindow(chain)) return;
         RenderingScope rendering(state);
+        LARGE_INTEGER presentStart{}; QueryPerformanceCounter(&presentStart);
+        struct TimingScope {
+            ScreenState& state; const LARGE_INTEGER& start;
+            ~TimingScope() { try { LARGE_INTEGER end{}; QueryPerformanceCounter(&end); TimingFrame(state,start,end); } catch(...) { } }
+        } timingScope{state,presentStart};
         ComPtr<IDXGISwapChain3> chain3; ComPtr<ID3D12Resource> back;
         if(FAILED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) || FAILED(chain3->GetBuffer(chain3->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)))) {
             Stop(state,"back-buffer-unavailable"); return;
@@ -324,7 +377,9 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             }
             if(stereo || state.stopped) return;
         }
+        LARGE_INTEGER screenWait{}; QueryPerformanceCounter(&screenWait);
         auto frame=state.xr.BeginScreenFrame(++state.sequence);
+        TimingWait(state,screenWait);
         if(!frame) {
             if(state.xr.Exiting()) Stop(state,"runtime-unavailable");
             else if(state.waits<8 && state.sequence%90==0) { ++state.waits; RuntimeLog("XR screen waiting for the headset session"); }

@@ -46,7 +46,9 @@ Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D
 // A small ring of command allocators, each reused only after the fence shows the GPU finished with it.
 class D3D12QueueCopy {
 public:
-    static constexpr unsigned Slots=3;
+    // Enough allocators that a copy never waits for one the GPU still uses while the game keeps frames in flight:
+    // with three, the wait reached back about 1.5 game frames and held the game's queue short.
+    static constexpr unsigned Slots=8;
     static constexpr DWORD FenceTimeout=2000; // ms: a longer wait means the GPU stopped
     D3D12QueueCopy()=default;
     D3D12QueueCopy(const D3D12QueueCopy&)=delete;
@@ -66,6 +68,8 @@ public:
     // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
     void Reset() noexcept;
     uint64_t Submitted() const noexcept { return signaled_; }
+    // Diagnostics: milliseconds spent waiting for the GPU since the last call.
+    double TakeWaitedMs() noexcept { const double value=waitedMs_; waitedMs_=0; return value; }
 private:
     bool Wait(uint64_t value) noexcept;
     bool Begin();
@@ -78,5 +82,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
     uint64_t signaled_{};
     unsigned slot_{};
+    double waitedMs_{};
 };
 }

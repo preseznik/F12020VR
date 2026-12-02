@@ -223,7 +223,8 @@ Public Class LauncherSettings
     Public Property ToggleVrModifiers As Integer
     ' "normal" (F1 2020's menus). Direct sessions (benchmark-driven) are added with their research.
     Public Property LaunchMode As String = "normal"
-    Public Property SkipStartupMovies As Boolean = False
+    ' VR sessions skip the intro logos and the transition videos (src/video_playback.h); the menus' own videos stay.
+    Public Property SkipIntroVideos As Boolean = True
     ' VR field of view and helmet view, as in DIRT3VR (#16a86c75, #47d16d40).
     Public Const MinimumVrFieldOfView As Integer = 70
     Public Const MinimumHelmetFieldOfView As Integer = 50
