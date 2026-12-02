@@ -8,7 +8,7 @@ Imports System.Windows.Forms
 '   F12020VR.exe --worker <operation>    the game folder's proxy, retried elevated when access is denied
 '   --discover, --check-install, --check-uninstall, --probe-runtime   for Setup and diagnostics
 ' Lab options of --launch: --stop-after <seconds>, --diagnostics, --window 1280x720, --runtime-manifest <json>
-' (xr-sim, for one), --research and --research-env NAME=VALUE (F12020VR_RESEARCH_* only; development builds carry
+' (xr-sim, for one), --research, --research-env NAME=VALUE (F12020VR_RESEARCH_* only, for the DX12 proxy too; development builds carry
 ' the research proxy), --benchmark <camera> [--track melbourne --weather clear --cars 20 --laps 1] to drive straight
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
@@ -167,7 +167,6 @@ Public Module Program
             If arguments(i) <> "--research-env" Then Continue For
             Dim pair = arguments(i + 1)
             Dim split = pair.IndexOf("="c)
-            If Not result.Research Then Throw New ArgumentException("--research-env needs --research.")
             If split <= 0 OrElse Not pair.StartsWith("F12020VR_RESEARCH_", StringComparison.Ordinal) OrElse pair.Length > 600 Then Throw New ArgumentException("--research-env takes F12020VR_RESEARCH_NAME=value.")
             result.ResearchEnvironment(pair.Substring(0, split)) = pair.Substring(split + 1)
         Next

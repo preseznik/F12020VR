@@ -196,6 +196,18 @@ Public Class LauncherSettings
     ' Head-tracked 3D for the main view (races, replays); menus and loading screens use the flat virtual screen. The
     ' game then renders at the headset's per-eye size times the render scale instead of the window size below.
     Public Property VrStereo As Boolean = True
+    ' The HUD panel in 3D (GRIDAUTOSPORTVR's settings, src/hud_placement.h): follow the view or stay where the player
+    ' recentered; distance 15-2000 cm, size 10-200 % (100 %: as wide as it is far away), sideways and height in cm.
+    Public Property HudFollow As Boolean
+    Public Property HudDistanceCm As Integer = 100
+    Public Property HudSize As Integer = 100
+    Public Property HudRight As Integer
+    Public Property HudUp As Integer
+
+    ' F12020VR_HUD for the game: "follow distance size right up", invariant format.
+    Public Function HudEnvironment() As String
+        Return String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1:0.00} {2} {3} {4}", If(HudFollow, 1, 0), HudDistanceCm / 100.0, HudSize, HudRight, HudUp)
+    End Function
     ' F1 2020's window during a VR session on the flat virtual screen (windowed, journaled and restored afterwards;
     ' ProJict 4fc4a27b).
     Public Shared ReadOnly VrWindowSizes As (Width As Integer, Height As Integer)() = {(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)}
@@ -246,6 +258,9 @@ Public Class LauncherSettings
         If VdxrRuntimeManifest Is Nothing OrElse VdxrRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid VDXR runtime path.")
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
+        If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then
+            Throw New IOException("Choose a HUD distance of 0.15-20 m, a size of 10-200 %, sideways -100 to 100 cm and height -100 to 60 cm.")
+        End If
         If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
         Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)
         If toggleKey <> "" Then Throw New IOException(toggleKey)

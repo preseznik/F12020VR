@@ -4,6 +4,8 @@
 #include "dx12_observer.h"
 #include "background_play.h"
 #include "cockpit_vr.h"
+#include "dx12_draw_recorder.h"
+#include "hud_redirect.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -30,7 +32,7 @@ constexpr char SupportedSha256[]="5fd6ac64158a5ffd2d001a4238365e4ac3749a496f150e
 struct State {
     std::mutex mutex,logMutex;
     FILE* log{}; // Kept open until process exit; never closed under the loader lock.
-    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{};
+    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{},drawRecorder{};
     // Each observed swapchain and the command queue it was created on (the queue its Present runs on).
     std::unordered_map<IDXGISwapChain*,ComPtr<ID3D12CommandQueue>> chains;
     ComPtr<ID3D12CommandQueue> queue;
@@ -86,6 +88,7 @@ void Initialize() {
         state.enabled=Flag(L"F12020VR_DIAGNOSTICS");
         state.vr=Flag(L"F12020VR_ACTIVE");
         state.labBackground=Flag(L"F12020VR_LAB_BACKGROUND");
+        state.drawRecorder=drawrecorder::Requested();
         wchar_t host[32768]{};
         const auto length=GetModuleFileNameW(nullptr,host,32768);
         const auto hash=length && length<32768 ? FileHash(host) : std::string{};
@@ -134,7 +137,9 @@ bool Observed(IDXGISwapChain* chain) {
 void BeforePresent(IDXGISwapChain* chain,UINT flags) noexcept {
     try {
         auto& state=GetState();
-        if(!state.vr || (flags&DXGI_PRESENT_TEST)) return;
+        if(flags&DXGI_PRESENT_TEST) return;
+        if(state.drawRecorder && Observed(chain)) drawrecorder::OnPresent();
+        if(!state.vr) return;
         ComPtr<ID3D12CommandQueue> queue;
         {
             std::lock_guard lock(state.mutex);
@@ -195,6 +200,7 @@ HRESULT STDMETHODCALLTYPE ResizeBuffers(IDXGISwapChain* chain,UINT count,UINT wi
     try {
         if(Observed(chain)) {
             auto& state=GetState(); ++state.resizes;
+            if(SUCCEEDED(result)) hudredirect::RefreshBackBuffers(chain);
             DXGI_SWAP_CHAIN_DESC desc{};
             if(SUCCEEDED(result) && SUCCEEDED(chain->GetDesc(&desc))) { state.width=desc.BufferDesc.Width; state.height=desc.BufferDesc.Height; }
             Log("ResizeBuffers count=%u requested=%ux%u format=%u result=0x%08lx actual=%ux%u",count,width,height,unsigned(format),result,state.width.load(),state.height.load());
@@ -228,6 +234,14 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
     }
     if(state.chains.insert_or_assign(chain,queue).second) ++state.swapchains;
     state.queue=queue;
+    {
+        ComPtr<ID3D12Device> d3d12;
+        if(SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&d3d12)))) {
+            // Research and the HUD panel hook the same command list methods: the research recorder wins.
+            if(state.drawRecorder) drawrecorder::Install(d3d12.Get(),chain,Log);
+            else if(state.vr && cockpit::Requested()) hudredirect::Install(d3d12.Get(),chain,Log);
+        }
+    }
     DXGI_SWAP_CHAIN_DESC desc{};
     if(SUCCEEDED(chain->GetDesc(&desc))) {
         state.width=desc.BufferDesc.Width; state.height=desc.BufferDesc.Height;

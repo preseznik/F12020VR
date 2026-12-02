@@ -25,6 +25,23 @@ unsigned FormatFamily(DXGI_FORMAT format) noexcept {
     }
 }
 
+bool D3D12HudTarget::Create(ID3D12Device* device,UINT textureWidth,UINT textureHeight) {
+    *this={};
+    if(!device || !textureWidth || !textureHeight) return false;
+    D3D12_HEAP_PROPERTIES heapType{}; heapType.Type=D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width=textureWidth; desc.Height=textureHeight; desc.DepthOrArraySize=1; desc.MipLevels=1;
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1; desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE transparent{}; transparent.Format=desc.Format;
+    D3D12_DESCRIPTOR_HEAP_DESC views{}; views.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV; views.NumDescriptors=1;
+    if(FAILED(device->CreateCommittedResource(&heapType,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_RENDER_TARGET,&transparent,IID_PPV_ARGS(&texture))) ||
+       FAILED(device->CreateDescriptorHeap(&views,IID_PPV_ARGS(&heap)))) { *this={}; return false; }
+    view=heap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateRenderTargetView(texture.Get(),nullptr,view);
+    width=textureWidth; height=textureHeight;
+    return true;
+}
+
 Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D3D12_RESOURCE_DESC& back) {
     Microsoft::WRL::ComPtr<ID3D12Resource> mirror;
     if(!device || back.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || !FormatFamily(back.Format)) return mirror;
@@ -131,6 +148,53 @@ bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,
     if(FAILED(queue_->Signal(fence_.Get(),signaled_+1))) return false;
     pending_[slot_]=++signaled_;
     return true;
+}
+
+bool D3D12QueueCopy::Begin() {
+    if(!queue_) return false;
+    slot_=(slot_+1)%Slots;
+    if(!Wait(pending_[slot_])) return false;
+    auto* allocator=allocators_[slot_].Get();
+    return SUCCEEDED(allocator->Reset()) && SUCCEEDED(list_->Reset(allocator,nullptr));
+}
+
+bool D3D12QueueCopy::Submit() {
+    if(FAILED(list_->Close())) return false;
+    ID3D12CommandList* lists[]={list_.Get()};
+    queue_->ExecuteCommandLists(1,lists);
+    if(FAILED(queue_->Signal(fence_.Get(),signaled_+1))) return false;
+    pending_[slot_]=++signaled_;
+    return true;
+}
+
+bool D3D12QueueCopy::Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback) {
+    if(!hud || !hudView.ptr || (image && (!width || !height))) return false;
+    if(readback && (!image || !readback->buffer || readback->width!=width || readback->height!=height)) return false;
+    if(!Begin()) return false;
+    if(image) {
+        const D3D12_RESOURCE_BARRIER before[]={Transition(hud,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                               Transition(image,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST)};
+        list_->ResourceBarrier(2,before);
+        const auto target=Subresource(image),source=Subresource(hud);
+        const D3D12_BOX box{0,0,0,width,height,1};
+        list_->CopyTextureRegion(&target,0,0,0,&source,&box);
+        auto imageState=D3D12_RESOURCE_STATE_COPY_DEST;
+        if(readback) {
+            const auto toSource=Transition(image,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list_->ResourceBarrier(1,&toSource);
+            imageState=D3D12_RESOURCE_STATE_COPY_SOURCE;
+            D3D12_TEXTURE_COPY_LOCATION destination{};
+            destination.pResource=readback->buffer.Get(); destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            destination.PlacedFootprint=readback->footprint;
+            list_->CopyTextureRegion(&destination,0,0,0,&target,&box);
+        }
+        const D3D12_RESOURCE_BARRIER after[]={Transition(hud,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET),
+                                              Transition(image,imageState,D3D12_RESOURCE_STATE_RENDER_TARGET)};
+        list_->ResourceBarrier(2,after);
+    }
+    const FLOAT clear[4]{};
+    list_->ClearRenderTargetView(hudView,clear,0,nullptr);
+    return Submit();
 }
 
 bool D3D12QueueCopy::WaitIdle() noexcept { return !fence_ || Wait(signaled_); }

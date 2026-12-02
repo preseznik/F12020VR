@@ -16,6 +16,11 @@ Public Class MainForm
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving (intro videos, menus and loading screens stay on the flat screen)", .AutoSize = True}
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
+    Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
+    Private hudDistance As ValueSlider
+    Private hudSize As ValueSlider
+    Private hudUp As ValueSlider
+    Private hudRight As ValueSlider
     Private ReadOnly diagnostics As New CheckBox With {.Name = "DiagnosticLogging", .Text = "Enable diagnostic logging", .AutoSize = True}
     Private ReadOnly desktop As New Button With {.Name = "Launch", .Text = "Launch", .AutoSize = True}
     Private ReadOnly vr As New Button With {.Name = "LaunchVr", .Text = "Launch VR", .AutoSize = True}
@@ -71,7 +76,7 @@ Public Class MainForm
 
         Dim page As New Panel With {.Dock = DockStyle.Fill, .AutoScroll = True}
         Dim body = LauncherLayout.Stack()
-        BuildGame(body) : BuildVr(body) : BuildDiagnostics(body)
+        BuildGame(body) : BuildVr(body) : BuildHud(body) : BuildDiagnostics(body)
         page.Controls.Add(body)
         layout.Controls.Add(page, 0, 2)
         headers.AddRange(FindHeaders(body))
@@ -169,6 +174,23 @@ Public Class MainForm
             .Text = "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."})
     End Sub
 
+    ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
+    Private Sub BuildHud(body As Control)
+        Dim section = LauncherLayout.Section(body, "HUD")
+        hudFollow.Checked = settings.HudFollow
+        LauncherLayout.Field(section, "Placement", hudFollow)
+        hudDistance = New ValueSlider("HudDistance", 3, 400, Math.Clamp(settings.HudDistanceCm \ 5, 3, 400), " m", 20D)
+        LauncherLayout.Field(section, "Distance", hudDistance)
+        hudSize = New ValueSlider("HudSize", 2, 40, Math.Clamp(settings.HudSize \ 5, 2, 40), " %", 0.2D)
+        LauncherLayout.Field(section, "Size", hudSize)
+        hudUp = New ValueSlider("HudUp", -100, 60, Math.Clamp(settings.HudUp, -100, 60), " cm")
+        LauncherLayout.Field(section, "Height", hudUp)
+        hudRight = New ValueSlider("HudRight", -100, 100, Math.Clamp(settings.HudRight, -100, 100), " cm")
+        LauncherLayout.Field(section, "Sideways", hudRight)
+        section.Controls.Add(New Label With {.Name = "HudNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "In 3D the game's HUD is shown on its own panel. Size 100 % makes the panel as wide as it is far away, so it keeps its size at any distance."})
+    End Sub
+
     Private Sub BuildDiagnostics(body As Control)
         Dim section = LauncherLayout.Section(body, "Diagnostics")
         diagnostics.Checked = settings.DiagnosticLogging
@@ -180,6 +202,9 @@ Public Class MainForm
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
         settings.VrStereo = stereo.Checked
+        settings.HudFollow = hudFollow.Checked
+        settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5
+        settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value
         If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
         settings.DiagnosticLogging = diagnostics.Checked
         settings.Validate()

@@ -9,6 +9,8 @@
 #include "cockpit_vr.h"
 #include "video_playback.h"
 #include "d3d12_copy.h"
+#include "hud_placement.h"
+#include "hud_redirect.h"
 #include "screen_settings.h"
 #include "screenshot.h"
 #include "xr_runtime.h"
@@ -19,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <vector>
 #include <string>
 
 namespace f12020vr::screenvr12 {
@@ -54,6 +57,14 @@ struct ScreenState {
     bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
     // The monitor shows the left eye only: its frame is kept here and put back into the right eye's back buffer.
     ComPtr<ID3D12Resource> mirror;
+    // The HUD panel (stereo): the game's HUD pass draws into hudTarget (hud_redirect.h) while 3D shows; the right eye
+    // of each pair copies it into the overlay image. Replaced targets stay alive: frames recorded against them may
+    // still be on the GPU.
+    HudPlacement hud;
+    D3D12HudTarget hudTarget;
+    std::vector<D3D12HudTarget> retiredHud;
+    D3D12Readback hudCapture;
+    bool hudRedirected{},hudUsed{};
     unsigned drivingFrames{};
     unsigned captures{},waits{},restarts{};
     UINT imageWidth{},imageHeight{};
@@ -77,6 +88,8 @@ void Stop(ScreenState& state,const char* reason) noexcept {
             }
         }
     } catch(...) { }
+    hudredirect::SetTarget({}); // the game's HUD goes back to its back buffer
+    state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
     state.mirror.Reset();
@@ -86,7 +99,12 @@ void Stop(ScreenState& state,const char* reason) noexcept {
 
 // Opens the XR session with image zero at the back buffer's size and format family.
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
-    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format)) { Stop(state,"initialization"); return false; }
+    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo)) { Stop(state,"initialization"); return false; }
+    if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
+        hudredirect::SetTarget({}); state.hudRedirected=false;
+        if(state.hudTarget.texture) state.retiredHud.push_back(state.hudTarget);
+        if(!state.hudTarget.Create(state.device.Get(),UINT(back.Width),back.Height)) RuntimeLog("XR HUD panel unavailable: the HUD stays in the eyes");
+    }
     state.imageWidth=UINT(back.Width); state.imageHeight=back.Height; state.capture={}; state.captureRight={}; state.pairCapture=false;
     if(auto log=logger.load()) log("XR screen enabled on the game's D3D12 queue: image %ux%u format=%u; the first focused, tracked frame centres the screen",
                                   state.imageWidth,state.imageHeight,unsigned(state.xr.Format()));
@@ -114,6 +132,13 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.attempted=true;
     state.settings=screen::Settings::Read(RuntimeLog);
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
+    {
+        char text[64]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_HUD",text,sizeof(text));
+        if(length && (length>=sizeof(text) || !HudPlacement::Parse(std::string_view(text,length),state.hud))) RuntimeLog("XR HUD placement rejected; using the defaults");
+        if(auto log=logger.load()) log("XR HUD panel follow=%u distance=%.2f m size=%d%% right=%d cm up=%d cm",unsigned(state.hud.follow),double(state.hud.distance),
+                                      state.hud.size,state.hud.right,state.hud.up);
+    }
     state.folder=screen::EnvironmentPath(L"F12020VR_LOG_DIR");
     state.stereo=cockpit::Requested();
     if(state.stereo) {
@@ -189,7 +214,22 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
             if(eye==0) { PublishEye(state,1); return true; }
-            const bool submitted=state.pair->Submit();
+            bool submitted{};
+            if(state.hudRedirected && state.hudTarget.texture) {
+                // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
+                state.hudUsed=true;
+                auto overlay=state.pair->AcquireOverlay();
+                auto* panel=overlay.Resource12();
+                const bool capture=state.pairCapture && panel && state.hudCapture.Prepare(state.device.Get(),panel,width,height);
+                if(!panel || overlay.Width()!=width || overlay.Height()!=height ||
+                   !state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,panel,width,height,capture ? &state.hudCapture : nullptr) || !overlay.Complete()) {
+                    Stop(state,"hud-panel-incomplete"); return true;
+                }
+                submitted=state.pair->SubmitOverlay(float(width)/float(height),state.hud.distance,state.hud.Width(),state.hud.follow,state.hud.RightMetres(),state.hud.UpMetres());
+                if(capture && submitted) SaveCapture(state,state.hudCapture,L"hud",state.pairs+1);
+            } else {
+                submitted=state.pair->Submit();
+            }
             state.pair.reset();
             if(!submitted) { Stop(state,"stereo-pair-incomplete"); return true; }
             ++state.pairs;
@@ -260,6 +300,21 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             RuntimeLog(("XR recenter requested key="+state.settings.recenterKey.Describe()+(state.settings.recenterTilt ? " tilt=1" : "")).c_str());
         }
         const UINT width=UINT(desc.Width),height=desc.Height;
+        // After this Present: a frame whose HUD went to the HUD target but not onto the panel is cleared, and the next
+        // frame's HUD goes there only while the headset shows 3D (menus keep their UI on the virtual screen).
+        struct HudNext {
+            ScreenState& state;
+            ~HudNext() {
+                try {
+                    if(state.stopped) return;
+                    if(state.hudRedirected && !state.hudUsed && state.hudTarget.texture)
+                        state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,nullptr,0,0);
+                    state.hudUsed=false;
+                    state.hudRedirected=state.lastStereo && state.hudTarget.texture;
+                    hudredirect::SetTarget(state.hudRedirected ? state.hudTarget.view : D3D12_CPU_DESCRIPTOR_HANDLE{});
+                } catch(...) { }
+            }
+        } hudNext{state};
         if(state.stereo) {
             cockpit::SetSceneAspect(float(width)/float(height));
             const bool stereo=StereoPresent(state,back.Get(),width,height);

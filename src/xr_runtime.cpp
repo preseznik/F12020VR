@@ -79,11 +79,11 @@ bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWid
       catch(...) { Report("XR initialization exception"); }
     Shutdown(); failed_=true; return false;
 }
-bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat) noexcept {
+bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay) noexcept {
     if(instance_ || !device || !queue || screenWidth>MaxDimension || screenHeight>MaxDimension || (screenWidth==0)!=(screenHeight==0)) return false;
     ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
     d3d12_=true; device12_=device; queue12_=queue; screenWidth_=screenWidth; screenHeight_=screenHeight; screenFormat_=screenFormat;
-    overlayEnabled_=seatPanelEnabled_=perfPanelEnabled_=false;
+    overlayEnabled_=overlay; seatPanelEnabled_=perfPanelEnabled_=false;
     try {
         if(InitializeResources(nullptr,1.f,0,0)) return true;
     } catch(const std::exception& error) { Report("XR initialization exception: %s",error.what()); }
@@ -209,14 +209,15 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
             double(view.maxImageRectWidth)/width,double(view.maxImageRectHeight)/height,std::sqrt(double(MaxEyePixels)/(width*height))});
         eye.width=expectedWidth ? expectedWidth : std::max(1u,uint32_t(width*factor));
         eye.height=expectedHeight ? expectedHeight : std::max(1u,uint32_t(height*factor));
-        // D3D12 copies the game's back buffer 1:1 (no scaling): into image zero for the virtual screen, and into each
-        // eye's image for stereo, where the eye's field of view maps the whole image whatever its aspect.
-        if(i<2 && screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
         if(i==2) {
             const auto panelScale=std::min({1.,1536./width,1536./height});
             eye.width=std::max(1u,uint32_t(width*panelScale));
             eye.height=std::max(1u,uint32_t(height*panelScale));
         }
+        // D3D12 copies the game's frames 1:1 (no scaling): the back buffer into image zero for the virtual screen and
+        // into each eye's image for stereo (the eye's field of view maps the whole image whatever its aspect), and the
+        // HUD target into image two.
+        if(screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
         if(!CreateSwapchain(device,i,textureBytes,expectedWidth || i==2)) return false;
     }
     if(seatPanelEnabled_) {
@@ -420,21 +421,22 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     // D3D12 copies the back buffer 1:1 into the screen image's top-left corner.
     if(mode==FrameMode::Screen && !overlay && screenImageWidth_ && screenImageWidth_<=panel.width && screenImageHeight_<=panel.height)
         screen.subImage.imageRect.extent={int32_t(screenImageWidth_),int32_t(screenImageHeight_)};
-    if(overlay && !video) screen.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT|XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    if(overlay && !video) screen.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT|(d3d12_ ? 0 : XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
     if(complete && (mode==FrameMode::Screen || overlay)) {
         complete=std::isfinite(aspect) && aspect>0 && std::isfinite(distance) && distance>0 &&
                  std::isfinite(width) && width>0;
         // Angular bounds: the 0.5–4 m wide, at most 1.8 m tall panel at 2 m, at any distance.
-        if(overlay) complete&=distance>=1.f && distance<=5.f && width>=.25f*distance && width<=2.f*distance;
+        if(overlay) complete&=distance>=.15f && distance<=20.f && width>=.1f*distance && width<=2.f*distance && std::isfinite(overlayRight_) && std::isfinite(overlayUp_);
         if(complete) {
             screen.size={width,width/aspect};
-            if(overlay && screen.size.height>.9f*distance) screen.size={.9f*distance*aspect,.9f*distance};
+            if(overlay && screen.size.height>3.f*distance) screen.size={3.f*distance*aspect,3.f*distance};
             complete=std::isfinite(screen.size.height) && screen.size.height>0;
             try {
                 // Fixed in LOCAL space until recenter: head turns do not drag
                 // the screen. RecenterPose retains an upright yaw reference.
                 // A following HUD panel stays ahead of the current view instead.
-                screen.pose=math::OffsetPose(overlay && follow && mode==FrameMode::Stereo && !video ? math::CenterPose(views_) : reference_,{0,0,-distance});
+                screen.pose=math::OffsetPose(overlay && follow && mode==FrameMode::Stereo && !video ? math::CenterPose(views_) : reference_,
+                                             overlay && !video ? XrVector3f{overlayRight_,overlayUp_,-distance} : XrVector3f{0,0,-distance});
                 complete&=math::Finite(screen.pose.position);
             } catch(...) { complete=false; }
         }
@@ -560,8 +562,9 @@ bool XrRuntime::ShowSeat(uint64_t generation,const XrPosef& pose,float width,flo
     seatSize_={width,height}; seatShown_=true;
     return true;
 }
-bool XrRuntime::Frame::SubmitOverlay(float aspect,float distance,float width,bool follow) noexcept {
+bool XrRuntime::Frame::SubmitOverlay(float aspect,float distance,float width,bool follow,float right,float up) noexcept {
     if(!owner_) return false;
+    owner_->overlayRight_=right; owner_->overlayUp_=up;
     const bool submitted=owner_->EndFrame(generation_,mode_==FrameMode::Stereo,FrameMode::Stereo,aspect,distance,width,true,false,follow);
     owner_=nullptr; return submitted;
 }

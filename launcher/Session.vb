@@ -254,7 +254,7 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(stereo, "1", "0"), "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
@@ -278,10 +278,12 @@ Public Class VrSession
             If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
+                start.Environment("F12020VR_HUD") = settings.HudEnvironment()
                 start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
             End If
             VrApiLayers.Configure(start, layers)
-            If options.Research Then
+            ' The research switches (F12020VR_RESEARCH_*), for the DX11 research proxy and the DX12 proxy alike.
+            If options.ResearchEnvironment.Count > 0 Then
                 For Each pair In options.ResearchEnvironment
                     start.Environment(pair.Key) = pair.Value
                 Next

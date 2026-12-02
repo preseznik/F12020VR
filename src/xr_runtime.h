@@ -39,9 +39,10 @@ public:
         Eye AcquirePerfPanel();
         bool ShowPerfPanel(bool follow) noexcept;
         bool Submit() noexcept;
-        // follow: the panel stays ahead of the current view instead of the recentered reference.
-        // Its angular size is bounded: width 0.25–2 × distance, height at most 0.9 × distance.
-        bool SubmitOverlay(float aspect,float distance=2.f,float width=1.6f,bool follow=false) noexcept;
+        // follow: the panel stays ahead of the current view instead of the recentered reference; right and up move it
+        // sideways and up (metres, in the panel's own frame). Distance 0.15-20 m, width 0.1-2 x distance (the HUD size 10-200 %), height at most
+        // 3 × distance. D3D12 panels hold premultiplied colour (the HUD target), D3D11 ones straight colour.
+        bool SubmitOverlay(float aspect,float distance=2.f,float width=1.6f,bool follow=false,float right=0.f,float up=0.f) noexcept;
         // A recognized movie/startup screen replaces a COMPLETE stereo pair with the
         // current overlay image. Never a fallback for a failed/partial pair.
         bool SubmitVideo(float aspect,float distance=3.f,float width=3.f) noexcept;
@@ -95,7 +96,8 @@ public:
     // (XR_KHR_D3D12_enable). Images are copy destinations, no views. screenWidth/screenHeight size both eye images (the
     // virtual screen uses image zero) to the back buffer (0: the recommended eye size); screenFormat is the back
     // buffer's, which the images' format family must match for CopyTextureRegion (8-bit RGBA or BGRA).
-    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat) noexcept;
+    // overlay: image two (the HUD panel), also at the screen size.
+    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false) noexcept;
     bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;
     Frame BeginFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Stereo); }
@@ -165,6 +167,7 @@ private:
     bool d3d12_{};
     uint32_t screenWidth_{},screenHeight_{},screenImageWidth_{},screenImageHeight_{};
     DXGI_FORMAT screenFormat_=DXGI_FORMAT_UNKNOWN;
+    float overlayRight_{},overlayUp_{};
     std::array<Swapchain,5> eyes_; // [2]: optional shared UI panel; [3]: seat menu panel; [4]: FPS / GPU strip.
     bool overlayEnabled_{},seatPanelEnabled_{},seatShown_{},perfPanelEnabled_{},perfShown_{},perfFollow_{};
     XrPosef seatPose_{{0,0,0,1},{0,0,0}};

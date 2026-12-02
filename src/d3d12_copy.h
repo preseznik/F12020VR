@@ -30,6 +30,16 @@ struct D3D12Readback {
 // back into the back buffer before the game presents it, so the game's window shows one eye, not both in turn.
 enum class MirrorCopy { None, Save, Restore };
 
+// The HUD target: an R8G8B8A8_UNORM render target of the back buffer's size in RENDER_TARGET, cleared to transparent
+// black, with its RTV in a heap of its own.
+struct D3D12HudTarget {
+    Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+    D3D12_CPU_DESCRIPTOR_HANDLE view{};
+    UINT width{},height{};
+    bool Create(ID3D12Device* device,UINT width,UINT height);
+};
+
 // A texture for MirrorCopy with the back buffer's size and format, resting in D3D12_RESOURCE_STATE_COMMON.
 Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D3D12_RESOURCE_DESC& back);
 
@@ -49,12 +59,17 @@ public:
     // mirror (COMMON) is saved from or restored into the back buffer in the same command list, after the image copy.
     bool Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr,
               ID3D12Resource* mirror=nullptr,MirrorCopy mirrorCopy=MirrorCopy::None);
+    // The HUD target (RENDER_TARGET, drawn by hudredirect) into the overlay image (RENDER_TARGET) when one is given,
+    // then cleared to transparent black for the next frame; both stay in RENDER_TARGET.
+    bool Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);
     bool WaitIdle() noexcept;
     // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
     void Reset() noexcept;
     uint64_t Submitted() const noexcept { return signaled_; }
 private:
     bool Wait(uint64_t value) noexcept;
+    bool Begin();
+    bool Submit();
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     HANDLE event_{};
