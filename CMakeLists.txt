@@ -57,7 +57,7 @@ set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
   src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   src/video_playback.cpp src/dx12_draw_recorder.cpp src/dx12_frame_map.cpp src/hud_redirect.cpp src/scene_constants.cpp
-  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp
+  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/steady_camera.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
 target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)

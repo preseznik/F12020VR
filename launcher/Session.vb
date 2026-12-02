@@ -133,6 +133,9 @@ Public Class VrSessionOptions
     Public Property LabCapture As Boolean
     ' Lab runs: the game pauses when it loses focus, as without F12020VR (a background lab race then opens the pause menu).
     Public Property NoBackgroundPlay As Boolean
+    ' Lab runs: the session asks the renderer to recenter this long after the game started, as a bound controller or
+    ' wheel button would (--lab-recenter-at; launcher/SessionControls.vb).
+    Public Property LabRecenterAt As TimeSpan?
     ' Lab runs: Graphics > Performance switched on for this session only.
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
@@ -141,6 +144,12 @@ Public Class VrSessionOptions
     ' Lab runs: the 3D field of view for this session only (percent, 0 = the saved one), and helmet view.
     Public Property FieldOfView As Integer
     Public Property HelmetView As Boolean
+    ' Normal Launch with F12020VR's game changes (ProJict 8f2c8569): the proxy without VR (--desktop).
+    Public Property Desktop As Boolean
+    ' Lab runs: the parts kept flat for this session only ("car,cinematic", "none"; Nothing = the saved choices).
+    Public Property FlatViews As String
+    ' Lab runs: Steady camera in VR on or off for this session only (Nothing = the saved choice).
+    Public Property SteadyCamera As Boolean?
     ' Lab runs: a VR quality preset for this session only ("game" for the game's own settings, "" = the saved choices).
     Public Property QualityPreset As String = ""
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
@@ -245,11 +254,19 @@ Public Class VrSession
                 RunStockDx12(files, settings)
                 Return
             End If
+            If options.Desktop Then
+                RunDesktop(files, settings)
+                Return
+            End If
             If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
             If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
             If options.RenderScale > 0 Then settings.VrRenderScale = options.RenderScale
             If options.HelmetView Then settings.VrHelmetView = True
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
+            If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
+            If options.FlatViews IsNot Nothing Then
+                settings.Vr3dCarViews = Not options.FlatViews.Split(","c).Contains("car") : settings.Vr3dCinematic = Not options.FlatViews.Split(","c).Contains("cinematic")
+            End If
             If options.QualityPreset = "game" Then settings.VrGraphicsQuality = New Dictionary(Of String, String)
             If options.QualityPreset <> "" AndAlso options.QualityPreset <> "game" Then settings.VrGraphicsQuality = New Dictionary(Of String, String)(GraphicsCatalog.Current.PresetById(options.QualityPreset).Values)
             If options.LighterReflections Then settings.LighterReflections = True
@@ -276,7 +293,7 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
@@ -303,11 +320,20 @@ Public Class VrSession
             ' The seated screen's recenter key ("key modifiers") and whether recentering also levels pitch and roll.
             start.Environment("F12020VR_RECENTER_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.RecenterKey, settings.RecenterModifiers)
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
+            ' Steady camera in VR: the game's own camera movement and shakes off, in 3D and on the virtual screen alike.
+            start.Environment("F12020VR_STEADY_CAMERA") = If(settings.VrSteadyCamera, "1", "0")
+            ' The Toggle VR key (F6 unless the player chose another or none): 3D or the virtual screen during a 3D session.
+            If settings.ToggleVrKey <> 0 Then
+                start.Environment("F12020VR_TOGGLE_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.ToggleVrKey, settings.ToggleVrModifiers)
+            Else
+                start.Environment.Remove("F12020VR_TOGGLE_KEY")
+            End If
             If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
                 start.Environment("F12020VR_SEAT") = settings.SeatEnvironment()
+                start.Environment("F12020VR_FLAT_VIEWS") = settings.FlatViewsEnvironment()
                 start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
                 ' For the session's performance summary (Recommend for this PC): the headset's size and the scale really used.
                 start.Environment("F12020VR_HEADSET_WIDTH") = headset.Width.ToString(Globalization.CultureInfo.InvariantCulture)
@@ -329,8 +355,11 @@ Public Class VrSession
                     start.Environment(pair.Key) = pair.Value
                 Next
             End If
+            ' Controls: the recenter button's request file and watcher (launcher/SessionControls.vb).
+            Dim controls = SessionControls.Plan(context, settings, logFolder, options.LabRecenterAt)
+            controls.Configure(start)
             Progress("Starting F1 2020…")
-            WaitForGame(start)
+            WaitForGame(start, controls)
             Progress("Restoring original files…", "Restoring")
             If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then
                 Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
@@ -359,6 +388,39 @@ Public Class VrSession
     End Sub
 
     ' The stock DX12 executable, windowed, optionally straight into the lab benchmark; the same journal and restore.
+    ' Whether a normal Launch has game changes to apply, so it runs as a session (proxy placed, files restored after).
+    ' Without any, Launch starts the game as before and changes nothing.
+    Public Shared Function DesktopNeedsSession(settings As LauncherSettings) As Boolean
+        Return settings.SkipIntroVideos
+    End Function
+
+    ' Normal Launch (ProJict 8f2c8569): DIRT3VR's desktop startup session. The DX12 proxy goes in for F12020VR's game
+    ' changes only (no VR: F12020VR_ACTIVE stays unset), so far the skipped intro logos and transition videos. Every
+    ' file is journaled and restored as for Launch VR; the game's graphics settings are not changed.
+    Private Sub RunDesktop(files As SessionFiles, settings As LauncherSettings)
+        status.LogFolder = CreateLogFolder()
+        Dim payload = Package.ProxyPayload
+        Dim proxyHash = SafeFiles.Hash(Package.Verified(context, payload))
+        File.WriteAllLines(Path.Combine(status.LogFolder, "session.txt"), {"launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "mode=desktop",
+            "game=" & context.GameRoot, "proxy=" & payload & " " & proxyHash, "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+            "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), "")})
+        Progress("Preparing game files…")
+        files.Prepare(proxyHash, Package.ProxyHashes(context), New List(Of GraphicsChange)(), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
+                      Nothing, Package.ProxyName(payload))
+        Dim start = Session.DesktopStartInfo(context)
+        start.Environment.Remove("F12020VR_ACTIVE")
+        If settings.SkipIntroVideos Then start.Environment("F12020VR_SKIP_MOVIES") = "1" Else start.Environment.Remove("F12020VR_SKIP_MOVIES")
+        If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
+        start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics, "1", "0")
+        start.Environment("F12020VR_LOG_DIR") = status.LogFolder
+        Progress("Starting F1 2020…")
+        WaitForGame(start)
+        Progress("Restoring original files…", "Restoring")
+        If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
+        Restore(context)
+        Report("Ready", "F1 2020 closed and its original files were restored.")
+    End Sub
+
     Private Sub RunStockDx12(files As SessionFiles, settings As LauncherSettings)
         Dim executable = Path.Combine(context.GameRoot, InstallContext.Dx12ExecutableName)
         SafeFiles.NoLinks(executable)
@@ -390,10 +452,12 @@ Public Class VrSession
 
     ' Until every F1 2020 process has closed. The first rendered window is reported once; a lab run's time limit
     ' closes the game like its window's close button would, and ends it after 15 s if it doesn't close.
-    Private Sub WaitForGame(start As ProcessStartInfo)
-        Using game = Process.Start(start)
+    ' controls: the session's controller watch, started with the game and stopped when it has closed.
+    Private Sub WaitForGame(start As ProcessStartInfo, Optional controls As SessionControls = Nothing)
+        Using game = Process.Start(start), watch = controls
             If game Is Nothing Then Throw New IOException("F1 2020 could not start.")
             status.GameProcessId = game.Id
+            controls?.Started(game.Id)
             Progress("Waiting for the F1 2020 window…", "Running")
             Dim started = Stopwatch.StartNew()
             Dim closeRequested As Stopwatch = Nothing
@@ -402,6 +466,7 @@ Public Class VrSession
                 Thread.Sleep(250)
                 Dim running = InstallContext.GameRunning()
                 seen = seen OrElse running
+                controls?.Tick(started.Elapsed)
                 If Not status.GameWindowReady AndAlso running Then
                     Dim window = GameWindow.Find(game.Id)
                     If window <> IntPtr.Zero Then

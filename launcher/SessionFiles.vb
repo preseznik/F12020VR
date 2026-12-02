@@ -133,6 +133,21 @@ Public Class SessionFiles
         End Get
     End Property
 
+    ' The benchmark's camera_mode values F1 2020 accepts (RVA df79d0 compares the attribute, ignoring case, with the names
+    ' at 214a8d8; anything else is Cycle, which changes the onboard camera every 10 s). The example file's own names
+    ' (cockpit, chase, ...) are F1 2018's and fall back to Cycle (docs/research/benchmark.md).
+    Public Shared Function BenchmarkCameraMode(camera As String) As String
+        Select Case camera
+            Case "cockpit" : Return "ForceCockpit"
+            Case "chase" : Return "ForceChase"
+            Case "chase_far" : Return "ForceChaseFar"
+            Case "nose" : Return "ForceBonnet"
+            Case "pod" : Return "ForcePod"
+            Case "replay" : Return "Replay"
+            Case Else : Return "Cycle"
+        End Select
+    End Function
+
     ' A lab benchmark: one track, the chosen onboard camera, looping until the session closes the game.
     ' hardwareSettings: whether the file names hardware_settings_config.xml for the benchmark to load (the example does).
     Public Shared Function LabBenchmark(camera As String, track As String, weather As String, cars As Integer, laps As Integer, Optional hardwareSettings As Boolean = True) As Byte()
@@ -141,7 +156,7 @@ Public Class SessionFiles
             "<!-- F12020VR lab session (removed when the session ends) -->" & vbLf &
             "<config infinite_loop=""true""" & If(hardwareSettings, " hardware_settings=""hardware_settings_config.xml""", "") & " show_fps=""false"" >" & vbLf &
             "  <track name=""{0}"" laps=""{1}"" weather=""{2}"" num_cars=""{3}"" camera_mode=""{4}"" driver=""sebastian_vettel"" grid_pos=""10"" />" & vbLf &
-            "</config>" & vbLf, track, laps, weather, cars, camera)
+            "</config>" & vbLf, track, laps, weather, cars, BenchmarkCameraMode(camera))
         Return New UTF8Encoding(False).GetBytes(text)
     End Function
 

@@ -14,7 +14,10 @@ Public Class MainForm
     Private ReadOnly runtimeChoice As New ComboBox With {.Name = "RuntimeMode", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 320}
     Private ReadOnly runtimeCheck As New Button With {.Name = "CheckRuntime", .Text = "Check runtime and headset", .AutoSize = True}
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
-    Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving (intro videos, menus and loading screens stay on the flat screen)", .AutoSize = True}
+    Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving", .AutoSize = True}
+    Private ReadOnly vr3dCarViews As New CheckBox With {.Name = "Vr3dCarViews", .Text = "Also in the nose and chase cameras", .AutoSize = True}
+    Private ReadOnly vr3dCinematic As New CheckBox With {.Name = "Vr3dCinematic", .Text = "Also in replays and TV cameras", .AutoSize = True}
+    Private ReadOnly steadyCamera As New CheckBox With {.Name = "VrSteadyCamera", .Text = "Steady camera: no G-force head movement or camera shake", .AutoSize = True}
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly skipVideos As New CheckBox With {.Name = "SkipIntroVideos", .Text = "Skip the intro logos and transition videos", .AutoSize = True}
     Private ReadOnly lighterReflections As New CheckBox With {.Name = "LighterReflections", .Text = "Lighter mirrors and car reflections", .AutoSize = True}
@@ -37,6 +40,8 @@ Public Class MainForm
     Private hudSize As ValueSlider
     Private hudUp As ValueSlider
     Private hudRight As ValueSlider
+    ' The Controls tab (ControlsTab.vb).
+    Private controlsTab As ControlsTab
     Private seatUp As ValueSlider
     Private seatForward As ValueSlider
     Private seatRight As ValueSlider
@@ -107,6 +112,7 @@ Public Class MainForm
         Dim seatAndHud = AddTabPage(tabs, "Seat & HUD")
         BuildSeat(seatAndHud)
         BuildHud(seatAndHud)
+        BuildControls(AddTabPage(tabs, "Controls"))
         layout.Controls.Add(tabs, 0, 2)
         headers.AddRange(FindHeaders(tabs))
         NewFeatures.Apply(layout)
@@ -120,14 +126,18 @@ Public Class MainForm
 
         AddHandler desktop.Click, Sub() Run(Sub()
                                                 ReadSettings()
-                                                Using game = Session.LaunchDesktop(context, settings)
-                                                    notice.Text = "F1 2020 is starting (process " & game.Id & "). No game files were changed."
-                                                End Using
+                                                If VrSession.DesktopNeedsSession(settings) Then
+                                                    LaunchDesktopSession()
+                                                Else
+                                                    Using game = Session.LaunchDesktop(context, settings)
+                                                        notice.Text = "F1 2020 is starting (process " & game.Id & "). No game files were changed."
+                                                    End Using
+                                                End If
                                             End Sub)
         AddHandler vr.Click, Sub() Run(AddressOf LaunchVr)
         AddHandler save.Click, Sub() Run(Sub()
                                              ReadSettings() : settings.Save(context)
-                                             notice.Text = "Settings saved."
+                                             notice.Text = "Settings saved." & controlsTab.Commit()
                                          End Sub)
         AddHandler recover.Click, Async Sub() Await RestoreAsync(False)
         AddHandler logs.Click, Sub() Run(Sub() AboutForm.OpenFolder(Path.Combine(context.UserRoot, "logs")))
@@ -184,6 +194,21 @@ Public Class MainForm
         LauncherLayout.Field(section, "Headset", runtimeCheck)
         stereo.Checked = settings.VrStereo
         LauncherLayout.Field(section, "3D", stereo)
+        ' Per-part 3D: the cockpit is always 3D with the box above; the other parts can stay on the flat screen.
+        vr3dCarViews.Checked = settings.Vr3dCarViews : vr3dCinematic.Checked = settings.Vr3dCinematic
+        Dim parts As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Margin = New Padding(0)}
+        parts.Controls.Add(vr3dCarViews) : parts.Controls.Add(vr3dCinematic)
+        LauncherLayout.Field(section, "3D views", parts)
+        section.Controls.Add(New Label With {.Name = "Vr3dNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "The cockpit and T-cam are 3D whenever 3D is on. Intro videos, menus and loading screens stay on the flat screen in front of you, and so do the nose and chase cameras or replays' TV cameras when their box is off. The Toggle VR key (Controls) switches between 3D and the flat screen at any time."})
+        vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
+        AddHandler stereo.CheckedChanged, Sub()
+                                              vr3dCarViews.Enabled = stereo.Checked : vr3dCinematic.Enabled = stereo.Checked
+                                          End Sub
+        steadyCamera.Checked = settings.VrSteadyCamera
+        LauncherLayout.Field(section, "Camera", steadyCamera)
+        section.Controls.Add(New Label With {.Name = "SteadyCameraNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "F1 2020 moves its onboard cameras by itself with G-forces, cornering, speed, kerbs, bumps and hits. In the headset your own head moves the view, so VR sessions turn this off for the whole session. Normal Launch keeps the game's own camera."})
         skipVideos.Checked = settings.SkipIntroVideos
         LauncherLayout.Field(section, "Videos", skipVideos)
     End Sub
@@ -347,6 +372,25 @@ Public Class MainForm
             .Text = "Moves your head in the car from where the headset was recentered. In 3D, Tab or the left-stick click opens the seat and HUD menu: arrows or the D-pad move the seat (with Shift or X held: sideways), H or Y goes to the next page, Enter or A saves. Wheel buttons can be bound on the menu's Wheel page."})
     End Sub
 
+    ' Controls: recentering, the Toggle VR key, the seat menu's wheel buttons and the controllers (ControlsTab.vb).
+    Private Sub BuildControls(body As Control)
+        controlsTab = New ControlsTab(Me, context, settings, Sub(text) notice.Text = text, tips)
+        controlsTab.Build(body)
+    End Sub
+
+    ' A key for the Controls tab's recenter or Toggle VR key button while it waits for one.
+    Protected Overrides Function ProcessCmdKey(ByRef msg As Message, keyData As Keys) As Boolean
+        If controlsTab IsNot Nothing AndAlso controlsTab.CaptureKey(keyData) Then Return True
+        Return MyBase.ProcessCmdKey(msg, keyData)
+    End Function
+
+    ' The Controls tab, for the launcher tests.
+    Public ReadOnly Property ControlsPage As ControlsTab
+        Get
+            Return controlsTab
+        End Get
+    End Property
+
     ' The in-game menu's saved seat and HUD (seat.txt, hud.txt) into these settings and the controls showing them.
     Private Sub ImportMenu()
         Try
@@ -374,6 +418,8 @@ Public Class MainForm
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
         settings.VrStereo = stereo.Checked
+        settings.Vr3dCarViews = vr3dCarViews.Checked : settings.Vr3dCinematic = vr3dCinematic.Checked
+        settings.VrSteadyCamera = steadyCamera.Checked
         settings.SkipIntroVideos = skipVideos.Checked
         settings.LighterReflections = lighterReflections.Checked
         settings.SharedOncePerPair = sharedOncePerPair.Checked
@@ -385,6 +431,7 @@ Public Class MainForm
         settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
         settings.VrGraphicsQuality = vrQuality.Values
         settings.DiagnosticLogging = diagnostics.Checked
+        controlsTab.Read(settings)
         settings.Validate()
     End Sub
 
@@ -411,10 +458,29 @@ Public Class MainForm
         recover.Enabled = idle AndAlso files.Pending
     End Sub
 
+    ' Normal Launch with game changes (ProJict 8f2c8569): the same session process as Launch VR, in desktop mode, so the
+    ' game's files come back when it closes, even if this window was closed meanwhile.
+    Private Sub LaunchDesktopSession()
+        settings.Save(context)
+        context.ValidateGame() : context.RequireClosed()
+        If SessionActive Then Throw New IOException("A session is already running.")
+        Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False, .CreateNoWindow = True}
+        For Each item In {"--launch", "--quiet", "--desktop", "--game", context.GameRoot}
+            start.ArgumentList.Add(item)
+        Next
+        sessionProcess = Process.Start(start)
+        If sessionProcess Is Nothing Then Throw New IOException("F1 2020 could not start.")
+        monitor = Nothing
+        notice.Text = "F1 2020 is starting with F12020VR's game changes (skipped intro videos). Its original files come back when the game closes."
+        sessionWatch.Start()
+        RefreshState()
+    End Sub
+
     Private Sub LaunchVr()
         ReadSettings() : settings.Save(context)
         context.ValidateGame() : context.RequireClosed()
         If SessionActive Then Throw New IOException("A VR session is already running.")
+        Dim wheelNote = controlsTab.Commit()
         Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False}
         For Each item In {"--launch", "--quiet", "--game", context.GameRoot}
             start.ArgumentList.Add(item)
@@ -426,7 +492,7 @@ Public Class MainForm
                                           notice.Text = If(result.WindowReady, "F1 2020 is running in a VR session. Its original files come back as soon as the game closes, even if you close this window.", result.Message)
                                           RefreshState()
                                       End Sub
-        notice.Text = "Starting the VR session…"
+        notice.Text = "Starting the VR session…" & wheelNote
         sessionWatch.Start()
         RefreshState()
     End Sub
@@ -443,6 +509,7 @@ Public Class MainForm
         End If
         sessionProcess.Dispose() : sessionProcess = Nothing
         ImportMenu()
+        controlsTab.Reload()
         UpdateLastSession()
         RefreshState()
     End Sub

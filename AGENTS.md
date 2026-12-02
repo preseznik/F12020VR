@@ -44,12 +44,16 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   virtual screen, whatever the saved 3D setting; 3D renders at the headset's per-eye size times the render scale),
   `--diagnostics` (with `XR timing` every 5 s), `--render-scale <50-150>`, `--fov <70-100>` / `--helmet-view --fov <50-100>` (the 3D field of view: the game
   renders that share of the eye size and the eyes' views are cropped to match), `--quality game|vrultra|vrhigh|vrbalanced|vrperformance|vrpotato`
-  (Graphics > Quality for this session only), `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
-  `--benchmark cockpit --track melbourne` (a journaled
-  benchmark file: straight into a race), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
+  (Graphics > Quality for this session only), `--flat-views none|car|cinematic|car,cinematic` (per-part 3D for this session only: nose and chase cameras, replays'
+  TV cameras), `--steady-camera on|off` (the game's own G-force camera movement and shakes off in VR, for this session
+  only; docs/research/camera-modifiers.md), `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
+  `--benchmark cockpit|chase|chase_far|nose|pod|replay|cycle --track melbourne` (a journaled
+  benchmark file: straight into a race; the launcher writes the game's own camera names, docs/research/benchmark.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
-  can't capture D3D12 images), `--runtime-manifest <json>` (xr-sim x64:
-  `build/xr-sim-x64/xrsim-x64.json`), `--research-env F12020VR_RESEARCH_CAMERAS=1` (camera survey) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`,
+  can't capture D3D12 images), `--lab-recenter-at <s>` (a recenter request as a bound controller or wheel button makes,
+  that long after the start; `session.txt` records whether the renderer took it), `--runtime-manifest <json>` (xr-sim x64:
+  `build/xr-sim-x64/xrsim-x64.json`), `--research-env F12020VR_RESEARCH_CAMERAS=1` (camera survey), `F12020VR_RESEARCH_CAMERA_SHAKE=1`
+  (camera-shake.csv: the main camera relative to the car's mirror camera) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`,
   `--research-env F12020VR_RESEARCH_ONE_FRAME_STEREO=1` (both eyes from one game frame, lab only: needs
   `--graphics async_compute|enabled|false`, slower than alternate-eye, docs/research/one-frame-stereo.md),
   `--research-env F12020VR_RESEARCH_MENU_KEYS=4:TAB,5:UP,7:H,10:ENTER` (the in-game seat and HUD menu driven by key

@@ -69,6 +69,12 @@ public:
     // picture, or nullptr to copy the last one into another of the swapchain's images.
     bool Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height);
     bool WaitIdle() noexcept;
+    // The HUD's coverage (a full-screen layer of UI over the 3D scene: a fade, a title card, a menu's dimmed backdrop).
+    // Hud() with an image also copies ProbePoints texels of the HUD target (four corners 3 % in, and the centre) into a
+    // readback ring. Never waits: true when a probe finished since the last call, with how many points were mostly
+    // opaque (alpha of 160 or more).
+    static constexpr unsigned ProbePoints=5;
+    bool TakeCoverage(unsigned& opaque) noexcept;
     // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
     void Reset() noexcept;
     uint64_t Submitted() const noexcept { return signaled_; }
@@ -94,5 +100,8 @@ private:
     DXGI_FORMAT panelFormat_{};
     bool panelFilled_{};
     double waitedMs_{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> probe_;
+    std::array<uint64_t,Slots> probeFence_{}; // the submission whose probe a slot holds, 0 when none
+    uint64_t probeTaken_{};
 };
 }

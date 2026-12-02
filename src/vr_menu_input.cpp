@@ -3,12 +3,15 @@
 #include <dinput.h>
 #include <Xinput.h>
 #include <MinHook.h>
+#include <bcrypt.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -25,6 +28,8 @@ constexpr Binding Bindings[]={
     {vrmenu::Save,{VK_RETURN}},{vrmenu::Cancel,{VK_ESCAPE}},{vrmenu::Reset,{VK_BACK}}};
 
 std::atomic<bool> withholdOpen{},withholdPanel{},attached{};
+// The Toggle VR key (screen_settings.h): never reaches the game in a 3D session, which binds most keys itself.
+std::atomic<UINT> toggleKey{};
 // After the panel closes, the game sees an idle pad until every button is released (a held A never reaches it).
 std::atomic<bool> padHold{};
 WNDPROC original{};
@@ -35,6 +40,7 @@ bool PanelKey(UINT key) {
     return false;
 }
 bool Withheld(UINT key) {
+    if(key && key==toggleKey.load()) return true;
     if(key==VK_TAB) return withholdOpen.load();
     return withholdPanel.load() && PanelKey(key);
 }
@@ -47,7 +53,7 @@ LRESULT CALLBACK Procedure(HWND window,UINT message,WPARAM wParam,LPARAM lParam)
     try {
         switch(message) {
         case WM_INPUT: {
-            if(!withholdOpen.load() && !withholdPanel.load()) break;
+            if(!withholdOpen.load() && !withholdPanel.load() && !toggleKey.load()) break;
             RAWINPUT input{}; UINT size=sizeof(input);
             const auto read=GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam),RID_INPUT,&input,&size,sizeof(RAWINPUTHEADER));
             // A withheld key's event goes to DefWindowProc, which frees it, and never to the game.
@@ -105,13 +111,132 @@ void LoadScript() {
     }
 }
 
+// Research (F12020VR_RESEARCH_PAD="12:A,14.5:DOWN,16:A+B"): Xbox controller taps for the game itself, at seconds since
+// the hook was installed, to drive F1 2020's own menus in a lab session (each tap holds its buttons for 150 ms). While
+// a script is set, controller 0 reads as connected. Our own menu reads the real controller and never sees them.
+struct PadTap { double at; WORD buttons; };
+std::vector<PadTap> padScript;
+ULONGLONG padStart{};
+std::atomic<unsigned> padTaps{},padCalls{};
+std::atomic<DWORD> padPacket{};
+void LoadPadScript() {
+    wchar_t text[4096]{};
+    const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_PAD",text,4096);
+    if(!length || length>=4096) return;
+    static const struct { const wchar_t* name; WORD button; } names[]={
+        {L"A",XINPUT_GAMEPAD_A},{L"B",XINPUT_GAMEPAD_B},{L"X",XINPUT_GAMEPAD_X},{L"Y",XINPUT_GAMEPAD_Y},
+        {L"UP",XINPUT_GAMEPAD_DPAD_UP},{L"DOWN",XINPUT_GAMEPAD_DPAD_DOWN},{L"LEFT",XINPUT_GAMEPAD_DPAD_LEFT},{L"RIGHT",XINPUT_GAMEPAD_DPAD_RIGHT},
+        {L"START",XINPUT_GAMEPAD_START},{L"BACK",XINPUT_GAMEPAD_BACK},{L"LB",XINPUT_GAMEPAD_LEFT_SHOULDER},{L"RB",XINPUT_GAMEPAD_RIGHT_SHOULDER},
+        {L"LS",XINPUT_GAMEPAD_LEFT_THUMB},{L"RS",XINPUT_GAMEPAD_RIGHT_THUMB}};
+    const std::wstring all(text,length);
+    size_t position=0;
+    while(position<all.size()) {
+        const auto end=all.find_first_of(L" ,",position);
+        const auto item=all.substr(position,end==std::wstring::npos ? std::wstring::npos : end-position);
+        position=end==std::wstring::npos ? all.size() : end+1;
+        const auto colon=item.find(L':');
+        if(colon==std::wstring::npos) continue;
+        PadTap tap{_wtof(item.substr(0,colon).c_str()),0};
+        const auto keys=item.substr(colon+1);
+        size_t start=0;
+        bool ok=true;
+        while(start<=keys.size()) {
+            const auto plus=keys.find(L'+',start);
+            const auto name=keys.substr(start,plus==std::wstring::npos ? std::wstring::npos : plus-start);
+            WORD found{};
+            for(const auto& n:names) if(name==n.name) found=n.button;
+            ok&=found!=0; tap.buttons|=found;
+            if(plus==std::wstring::npos) break;
+            start=plus+1;
+        }
+        if(ok) padScript.push_back(tap);
+    }
+}
+
+// Research (F12020VR_RESEARCH_GAME_KEYS="20:RETURN,24:DOWN"): keyboard taps for the game itself, at seconds since the
+// first frame, to drive F1 2020's own menus in a background lab session. The game reads the keyboard through Raw Input
+// and its controllers through Windows.Gaming.Input (CM.Windows.Gaming.Input.dll), so posted WM_KEYDOWN and XInput reach
+// nothing. Each tap posts a WM_INPUT whose handle is a marker; GetRawInputData, hooked only while a script is set,
+// answers a marker with that key's event and passes every real handle on.
+struct GameKey { double at; USHORT key; int phase; };
+std::vector<GameKey> gameKeys;
+ULONGLONG gameKeysStart{};
+std::once_flag gameKeysOnce;
+std::atomic<unsigned> gameKeysPosted{},gameKeysRead{};
+constexpr ULONG_PTR MarkerBase=0x7f12'0000'0000ull;
+using GetRawInputDataFn=UINT (WINAPI*)(HRAWINPUT,UINT,LPVOID,PUINT,UINT);
+GetRawInputDataFn realGetRawInputData{};
+UINT WINAPI HookedGetRawInputData(HRAWINPUT input,UINT command,LPVOID data,PUINT size,UINT headerSize) {
+    const auto value=reinterpret_cast<ULONG_PTR>(input);
+    if((value&~ULONG_PTR(0xffff'ffff))!=MarkerBase || !size || headerSize!=sizeof(RAWINPUTHEADER)) return realGetRawInputData(input,command,data,size,headerSize);
+    // Marker: low 16 bits the virtual key, bit 16 the release.
+    RAWINPUT event{};
+    event.header.dwType=RIM_TYPEKEYBOARD; event.header.dwSize=sizeof(RAWINPUT); event.header.wParam=RIM_INPUT;
+    const auto key=USHORT(value&0xffff);
+    const bool up=(value&0x10000)!=0;
+    event.data.keyboard.VKey=key; event.data.keyboard.MakeCode=USHORT(MapVirtualKeyW(key,MAPVK_VK_TO_VSC));
+    event.data.keyboard.Flags=up ? RI_KEY_BREAK : RI_KEY_MAKE; event.data.keyboard.Message=up ? WM_KEYUP : WM_KEYDOWN;
+    const UINT needed=command==RID_HEADER ? sizeof(RAWINPUTHEADER) : sizeof(RAWINPUT);
+    if(!data) { *size=needed; return 0; }
+    if(*size<needed) { *size=needed; SetLastError(ERROR_INSUFFICIENT_BUFFER); return UINT(-1); }
+    std::memcpy(data,&event,needed);
+    gameKeysRead.fetch_add(1);
+    return needed;
+}
+void LoadGameKeys() {
+    wchar_t text[4096]{};
+    const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_GAME_KEYS",text,4096);
+    if(!length || length>=4096) return;
+    static const struct { const wchar_t* name; USHORT key; } names[]={
+        {L"RETURN",VK_RETURN},{L"ESCAPE",VK_ESCAPE},{L"UP",VK_UP},{L"DOWN",VK_DOWN},{L"LEFT",VK_LEFT},{L"RIGHT",VK_RIGHT},
+        {L"SPACE",VK_SPACE},{L"BACK",VK_BACK},{L"PRIOR",VK_PRIOR},{L"NEXT",VK_NEXT},{L"Q",'Q'},{L"E",'E'},{L"F1",VK_F1},{L"F3",VK_F3},
+        {L"F5",VK_F5},{L"F6",VK_F6},{L"F7",VK_F7},{L"F8",VK_F8},{L"F12",VK_F12},{L"TAB",VK_TAB}};
+    const std::wstring all(text,length);
+    size_t position=0;
+    while(position<all.size()) {
+        const auto end=all.find_first_of(L" ,",position);
+        const auto item=all.substr(position,end==std::wstring::npos ? std::wstring::npos : end-position);
+        position=end==std::wstring::npos ? all.size() : end+1;
+        const auto colon=item.find(L':');
+        if(colon==std::wstring::npos) continue;
+        const auto name=item.substr(colon+1);
+        for(const auto& n:names) if(name==n.name) gameKeys.push_back({_wtof(item.substr(0,colon).c_str()),n.key,0});
+    }
+    if(gameKeys.empty()) return;
+    void* target=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetRawInputData"));
+    const auto initialized=MH_Initialize();
+    if(!target || (initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) ||
+       MH_CreateHook(target,reinterpret_cast<void*>(&HookedGetRawInputData),reinterpret_cast<void**>(&realGetRawInputData))!=MH_OK ||
+       MH_EnableHook(target)!=MH_OK) gameKeys.clear();
+}
+
+// The research script's buttons held now (XInput bits).
+WORD ScriptedButtons() noexcept {
+    if(padScript.empty()) return 0;
+    const double t=double(GetTickCount64()-padStart)/1000.0;
+    WORD scripted{};
+    for(const auto& tap:padScript) if(t>=tap.at && t<tap.at+.15) scripted|=tap.buttons;
+    return scripted;
+}
+
 // Xbox controllers: the game's XInputGetState, hooked, and our own reads through the original.
 using XInputGetStateFn=DWORD (WINAPI*)(DWORD,XINPUT_STATE*);
 XInputGetStateFn realXInputGetState{};
 std::atomic<bool> xinputHooked{};
 std::atomic<unsigned> padsSeen{};
 DWORD WINAPI HookedXInputGetState(DWORD user,XINPUT_STATE* state) {
-    const DWORD result=realXInputGetState(user,state);
+    DWORD result=realXInputGetState(user,state);
+    if(user==0 && state && !padScript.empty()) {
+        padCalls.fetch_add(1);
+        if(result!=ERROR_SUCCESS) { *state={}; result=ERROR_SUCCESS; }
+        const WORD scripted=ScriptedButtons();
+        static WORD last{};
+        if(scripted && scripted!=last) padTaps.fetch_add(1);
+        last=scripted;
+        state->Gamepad.wButtons|=scripted;
+        state->dwPacketNumber=padPacket.fetch_add(1)+1;
+        return result;
+    }
     if(result!=ERROR_SUCCESS || !state) return result;
     auto& pad=state->Gamepad;
     if(withholdPanel.load() || padHold.load()) {
@@ -123,7 +248,103 @@ DWORD WINAPI HookedXInputGetState(DWORD user,XINPUT_STATE* state) {
     }
     return result;
 }
+// The game's controllers (ProJict 7f314d20). F1 2020 reads Xbox controllers through Codemasters' wrapper
+// CM.Windows.Gaming.Input.dll, not XInput: its one export, UwpWrapper_WindowsGamingInput_GetInterface, returns a table
+// of plain functions over Windows.Gaming.Input (docs/research/controllers.md). Two are hooked, pinned to the wrapper's
+// SHA-256 and their entry bytes: the gamepad count (RVA 0x1110) and a gamepad's reading (RVA 0x11a0, int(int index,
+// reading*), 0 on success). The game calls them through a pointer into another module, so it keeps no live values in
+// volatile registers across the call: plain detours are safe here (unlike F1 2020's own functions).
+struct CmGamepadReading { uint32_t buttons; uint32_t padding; double leftTrigger,rightTrigger,leftX,leftY,rightX,rightY; };
+static_assert(sizeof(CmGamepadReading)==56);
+constexpr char WgiSha256[]="1c9490208d3138d07646f888c643d634a7b07d174f7d20792e8c06a187aa5408";
+constexpr uintptr_t WgiCountRva=0x1110,WgiReadingRva=0x11a0;
+constexpr uint8_t WgiCountBytes[]={0x40,0x53,0x48,0x83,0xec,0x40,0x48,0xc7,0x44,0x24,0x20,0xfe,0xff,0xff,0xff,0x48};
+constexpr uint8_t WgiReadingBytes[]={0x48,0x8b,0xc4,0x57,0x48,0x81,0xec,0x90,0x00,0x00,0x00,0x48,0xc7,0x40,0x88,0xfe};
+constexpr uint32_t WgiLeftThumbstick=0x1000;
+using WgiCountFn=int (*)();
+using WgiReadingFn=int (*)(int,CmGamepadReading*);
+WgiCountFn realWgiCount{};
+WgiReadingFn realWgiReading{};
+std::atomic<bool> wgiHooked{};
+std::atomic<unsigned> wgiReads{};
+// XInput button bits as Windows.Gaming.Input's GamepadButtons (for the research script).
+uint32_t WgiButtons(WORD x) noexcept {
+    const struct { WORD x; uint32_t w; } map[]={{XINPUT_GAMEPAD_START,1},{XINPUT_GAMEPAD_BACK,2},{XINPUT_GAMEPAD_A,4},{XINPUT_GAMEPAD_B,8},
+        {XINPUT_GAMEPAD_X,0x10},{XINPUT_GAMEPAD_Y,0x20},{XINPUT_GAMEPAD_DPAD_UP,0x40},{XINPUT_GAMEPAD_DPAD_DOWN,0x80},{XINPUT_GAMEPAD_DPAD_LEFT,0x100},
+        {XINPUT_GAMEPAD_DPAD_RIGHT,0x200},{XINPUT_GAMEPAD_LEFT_SHOULDER,0x400},{XINPUT_GAMEPAD_RIGHT_SHOULDER,0x800},
+        {XINPUT_GAMEPAD_LEFT_THUMB,0x1000},{XINPUT_GAMEPAD_RIGHT_THUMB,0x2000}};
+    uint32_t result{};
+    for(const auto& m:map) if(x&m.x) result|=m.w;
+    return result;
+}
+int HookedWgiCount() {
+    const int count=realWgiCount();
+    return !padScript.empty() && count<1 ? 1 : count; // research: a scripted controller 0
+}
+int HookedWgiReading(int index,CmGamepadReading* reading) {
+    int result=realWgiReading(index,reading);
+    if(!reading) return result;
+    if(index==0 && !padScript.empty()) {
+        if(result!=0) { *reading={}; result=0; }
+        reading->buttons|=WgiButtons(ScriptedButtons());
+    }
+    if(result!=0) return result;
+    wgiReads.fetch_add(1,std::memory_order_relaxed);
+    // The same withholding as the XInput hook: an idle controller while the panel is open (and after it closes until
+    // everything is released), and in 3D never the left-stick click that opens the menu.
+    if(withholdPanel.load() || padHold.load()) {
+        const bool idle=!reading->buttons && reading->leftTrigger<.12 && reading->rightTrigger<.12;
+        if(!withholdPanel.load() && idle) padHold.store(false);
+        else *reading={};
+    } else if(withholdOpen.load()) {
+        reading->buttons&=~WgiLeftThumbstick;
+    }
+    return result;
+}
+std::string FileSha256(const std::filesystem::path& path) {
+    BCRYPT_ALG_HANDLE algorithm{}; BCRYPT_HASH_HANDLE hash{};
+    if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) return {};
+    const bool created=BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)>=0;
+    std::ifstream input(path,std::ios::binary);
+    bool valid=created && input.good();
+    std::array<char,16384> buffer{};
+    while(valid && input) {
+        input.read(buffer.data(),buffer.size());
+        valid=BCryptHashData(hash,reinterpret_cast<PUCHAR>(buffer.data()),static_cast<ULONG>(input.gcount()),0)>=0;
+    }
+    std::array<UCHAR,32> digest{};
+    valid=valid && !input.bad() && BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)>=0;
+    if(hash) BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(algorithm,0);
+    if(!valid) return {};
+    char text[65]{};
+    for(size_t i=0;i<digest.size();++i) sprintf_s(text+i*2,3,"%02x",digest[i]);
+    return text;
+}
+void HookGamingInput() {
+    // The game's own copy, from the game folder (loaded now if the game has not yet: its DllMain does nothing else).
+    wchar_t exe[MAX_PATH]{};
+    if(!GetModuleFileNameW(nullptr,exe,MAX_PATH)) return;
+    const auto path=std::filesystem::path(exe).parent_path()/L"CM.Windows.Gaming.Input.dll";
+    HMODULE module=GetModuleHandleW(L"CM.Windows.Gaming.Input.dll");
+    if(!module) module=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+    wchar_t loaded[MAX_PATH]{};
+    if(!module || !GetModuleFileNameW(module,loaded,MAX_PATH) || FileSha256(loaded)!=WgiSha256) return;
+    auto* count=reinterpret_cast<uint8_t*>(module)+WgiCountRva;
+    auto* reading=reinterpret_cast<uint8_t*>(module)+WgiReadingRva;
+    if(std::memcmp(count,WgiCountBytes,sizeof(WgiCountBytes)) || std::memcmp(reading,WgiReadingBytes,sizeof(WgiReadingBytes))) return;
+    const auto initialized=MH_Initialize();
+    if(initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) return;
+    if(MH_CreateHook(count,reinterpret_cast<void*>(&HookedWgiCount),reinterpret_cast<void**>(&realWgiCount))!=MH_OK) return;
+    if(MH_CreateHook(reading,reinterpret_cast<void*>(&HookedWgiReading),reinterpret_cast<void**>(&realWgiReading))!=MH_OK) { MH_RemoveHook(count); return; }
+    if(MH_EnableHook(count)!=MH_OK || MH_EnableHook(reading)!=MH_OK) { MH_DisableHook(count); MH_RemoveHook(count); MH_RemoveHook(reading); return; }
+    wgiHooked.store(true);
+}
+
 void HookXInput() {
+    LoadPadScript();
+    padStart=GetTickCount64();
+    HookGamingInput();
     const HMODULE module=LoadLibraryW(L"xinput1_4.dll");
     void* target=module ? reinterpret_cast<void*>(GetProcAddress(module,"XInputGetState")) : nullptr;
     const auto initialized=MH_Initialize();
@@ -292,5 +513,20 @@ std::string WheelName(const std::string& device) noexcept {
     try { for(const auto& wheel:wheels) if(wheel.guid==device) return wheel.name; } catch(...) { }
     return {};
 }
-Devices Seen() noexcept { return {padsSeen.load(),unsigned(wheels.size()),xinputHooked.load()}; }
+void WithholdToggle(UINT key) noexcept { toggleKey.store(key); }
+
+void ResearchGameKeys(HWND window) noexcept {
+    try {
+        std::call_once(gameKeysOnce,[] { LoadGameKeys(); gameKeysStart=GetTickCount64(); });
+        if(!window || gameKeys.empty()) return;
+        const double t=double(GetTickCount64()-gameKeysStart)/1000.0;
+        for(auto& key:gameKeys) {
+            if(key.phase==0 && t>=key.at) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|key.key)); key.phase=1; gameKeysPosted.fetch_add(1); }
+            else if(key.phase==1 && t>=key.at+.12) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|0x10000|key.key)); key.phase=2; }
+        }
+    } catch(...) { }
+}
+
+Devices Seen() noexcept { return {padsSeen.load(),unsigned(wheels.size()),xinputHooked.load(),unsigned(padScript.size()),padTaps.load(),padCalls.load(),unsigned(gameKeys.size()),gameKeysPosted.load(),gameKeysRead.load(),
+                                     wgiHooked.load(),wgiReads.load()}; }
 }

@@ -196,6 +196,21 @@ Public Class LauncherSettings
     ' Head-tracked 3D for the main view (races, replays); menus and loading screens use the flat virtual screen. The
     ' game then renders at the headset's per-eye size times the render scale instead of the window size below.
     Public Property VrStereo As Boolean = True
+    ' Per-part 3D (ProJict 0e7d894a, DiRT2VR's toggles): the nose and chase cameras and replays' TV cameras are 3D too
+    ' unless the player keeps them flat. The cockpit and T-cam follow VrStereo (src/cockpit_vr.cpp tells them apart).
+    Public Property Vr3dCarViews As Boolean = True
+    Public Property Vr3dCinematic As Boolean = True
+    ' Steady camera in VR (ProJict 463ba39c, DIRT3VR's CockpitSteady): F1 2020's own camera movement (G-force push and
+    ' tilt, rotation lag, cornering roll, look to apex) and shakes off in VR sessions (src/steady_camera.h).
+    Public Property VrSteadyCamera As Boolean = True
+
+    ' F12020VR_FLAT_VIEWS: the parts kept on the flat screen ("" for none).
+    Public Function FlatViewsEnvironment() As String
+        Dim parts As New List(Of String)
+        If Not Vr3dCarViews Then parts.Add("car")
+        If Not Vr3dCinematic Then parts.Add("cinematic")
+        Return String.Join(",", parts)
+    End Function
     ' The HUD panel in 3D (GRIDAUTOSPORTVR's settings, src/hud_placement.h): follow the view or stay where the player
     ' recentered; distance 15-2000 cm, size 10-200 % (100 %: as wide as it is far away), sideways and height in cm.
     Public Property HudFollow As Boolean
@@ -275,8 +290,39 @@ Public Class LauncherSettings
     Public Property RecenterModifiers As Integer = 0
     ' True: recentering turns to face forward and keeps the horizon level (as in GRID2VR and DIRT3VR).
     Public Property RecenterKeepLevel As Boolean = True
-    ' Toggle VR between stereo and the flat virtual screen; F6 as in DIRT3VR, 0 = no key.
-    Public Const DefaultToggleVrKey As Integer = 117
+    ' Controls: a controller, wheel or button-box button that also recenters (launcher/RecenterDevice.vb, from DIRT3VR);
+    ' machine-specific, Nothing for none.
+    Public Property RecenterDevice As RecenterDeviceBinding
+    ' DirectInput devices the launcher has seen (instance GUID, as driving_input.dll writes it, to the device's name), so
+    ' the Controls tab can name the wheel of a seat menu button in wheel.txt. Only labels depend on it.
+    Public Const MaxControllerNames As Integer = 32
+    Public Property ControllerNames As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+
+    ' Remembers device names for the labels, the newest kept when there are too many.
+    Public Sub RememberControllers(seen As IEnumerable(Of KeyValuePair(Of String, String)))
+        ' Rebuilt in order (a Dictionary reuses removed slots, so removing and adding would not keep it).
+        Dim order As New List(Of KeyValuePair(Of String, String))(If(ControllerNames, New Dictionary(Of String, String)()))
+        For Each item In seen.ToArray()
+            If Not ControllerName(item.Key, item.Value) Then Continue For
+            order.RemoveAll(Function(entry) String.Equals(entry.Key, item.Key, StringComparison.OrdinalIgnoreCase))
+            order.Add(item)
+        Next
+        ControllerNames = New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+        For Each item In order.Skip(Math.Max(0, order.Count - MaxControllerNames))
+            ControllerNames(item.Key) = item.Value
+        Next
+    End Sub
+
+    Private Shared Function ControllerName(id As String, name As String) As Boolean
+        Dim parsed As Guid
+        Return id IsNot Nothing AndAlso id.Length = 38 AndAlso Guid.TryParseExact(id, "B", parsed) AndAlso
+            Not String.IsNullOrWhiteSpace(name) AndAlso name.Length <= 260 AndAlso Not name.Any(Function(c) Char.IsControl(c))
+    End Function
+    ' Toggle VR between stereo and the flat virtual screen, 0 = no key. F12: F1 2020 binds F1 to F11 itself (its
+    ' actionmaps\keyboard.xml; F6, DIRT3VR's key, switches the main menu's tabs), and leaves F12 free.
+    Public Const DefaultToggleVrKey As Integer = 123
+    ' The default before the key did anything (no UI or renderer used it): F6 alone, moved to F12 by Load.
+    Public Const OldDefaultToggleVrKey As Integer = 117
     Public Property ToggleVrKey As Integer = DefaultToggleVrKey
     Public Property ToggleVrModifiers As Integer
     ' "normal" (F1 2020's menus). Direct sessions (benchmark-driven) are added with their research.
@@ -332,6 +378,11 @@ Public Class LauncherSettings
             Throw New IOException("Choose seat offsets within 50 cm.")
         End If
         If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
+        RecenterDevice?.Validate()
+        ' Cosmetic: unusable names are dropped rather than refused.
+        Dim names = If(ControllerNames, New Dictionary(Of String, String)()).ToArray()
+        ControllerNames = Nothing
+        RememberControllers(names)
         Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)
         If toggleKey <> "" Then Throw New IOException(toggleKey)
         If ToggleVrKey = 0 Then ToggleVrModifiers = 0
@@ -346,6 +397,9 @@ Public Class LauncherSettings
     Public Shared Function Load(context As InstallContext) As LauncherSettings
         If Not File.Exists(context.PreferencesPath) Then Return New LauncherSettings With {.SteamRuntimeManifest = Discovery.SteamRuntime(), .VdxrRuntimeManifest = Discovery.VdxrRuntime()}
         Dim value = SafeFiles.ReadJson(Of LauncherSettings)(context.PreferencesPath)
+        If value.ToggleVrKey = OldDefaultToggleVrKey AndAlso value.ToggleVrModifiers = 0 Then value.ToggleVrKey = DefaultToggleVrKey
+        If value.RecenterKey = RecenterShortcut.OldDefaultKey AndAlso value.RecenterModifiers = 0 AndAlso
+            Not (value.ToggleVrKey = RecenterShortcut.DefaultKey AndAlso value.ToggleVrModifiers = 0) Then value.RecenterKey = RecenterShortcut.DefaultKey
         value.Validate()
         If String.IsNullOrWhiteSpace(value.VdxrRuntimeManifest) Then value.VdxrRuntimeManifest = Discovery.VdxrRuntime()
         Return value

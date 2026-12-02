@@ -12,8 +12,10 @@ Imports System.Windows.Forms
 ' the research proxy), --benchmark <camera> [--track melbourne --weather clear --cars 20 --laps 1] to drive straight
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
-' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12 and --graphics
-' element|attribute|value. The saved settings stay as they are.
+' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
+' element|attribute|value, --steady-camera on|off and --lab-recenter-at <seconds> (a recenter request as a bound
+' controller button would make).
+' The saved settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
     Public Const CancelledLaunchExitCode As Integer = 1223
@@ -121,7 +123,7 @@ Public Module Program
     Private Function SessionOptions(arguments As String()) As VrSessionOptions
         Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
                                                  .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture"),
-                                                 .NoBackgroundPlay = arguments.Contains("--no-background-play"),
+                                                 .NoBackgroundPlay = arguments.Contains("--no-background-play"), .Desktop = arguments.Contains("--desktop"),
                                                  .LighterReflections = arguments.Contains("--lighter-reflections"), .SharedOncePerPair = arguments.Contains("--shared-once-per-pair")}
         Dim scale = Argument(arguments, "--render-scale", "")
         If scale <> "" Then
@@ -130,6 +132,16 @@ Public Module Program
             result.RenderScale = percent
         End If
         result.HelmetView = arguments.Contains("--helmet-view")
+        Dim steady = Argument(arguments, "--steady-camera", "")
+        If steady <> "" Then
+            If steady <> "on" AndAlso steady <> "off" Then Throw New ArgumentException("--steady-camera takes on or off.")
+            result.SteadyCamera = steady = "on"
+        End If
+        Dim flat = Argument(arguments, "--flat-views", "")
+        If flat <> "" Then
+            If flat <> "none" AndAlso flat.Split(","c).Any(Function(part) part <> "car" AndAlso part <> "cinematic") Then Throw New ArgumentException("--flat-views takes none or car,cinematic (either or both).")
+            result.FlatViews = If(flat = "none", "", flat)
+        End If
         result.QualityPreset = Argument(arguments, "--quality", "")
         If result.QualityPreset <> "" AndAlso result.QualityPreset <> "game" AndAlso GraphicsCatalog.Current.PresetById(result.QualityPreset) Is Nothing Then
             Throw New ArgumentException("--quality takes game or " & String.Join(", ", GraphicsCatalog.Current.Presets.Select(Function(p) p.Id)) & ".")
@@ -142,6 +154,12 @@ Public Module Program
                 Throw New ArgumentException("--fov takes " & lowest & " to 100 (percent; down to " & LauncherSettings.MinimumHelmetFieldOfView & " with --helmet-view).")
             End If
             result.FieldOfView = percent
+        End If
+        Dim recenterAt = Argument(arguments, "--lab-recenter-at", "")
+        If recenterAt <> "" Then
+            Dim value As Integer
+            If Not Integer.TryParse(recenterAt, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 5 OrElse value > 86400 Then Throw New ArgumentException("--lab-recenter-at takes 5 to 86400 seconds.")
+            result.LabRecenterAt = TimeSpan.FromSeconds(value)
         End If
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then

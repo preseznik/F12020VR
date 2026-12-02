@@ -53,6 +53,10 @@ struct Settings {
     Placement placement;
     RecenterShortcut recenterKey;
     bool recenterTilt{};
+    // The Toggle VR key (F12020VR_TOGGLE_KEY="key modifiers", DIRT3VR's): in a 3D session it switches the headset between
+    // 3D and the virtual screen with the game's own view and menus; key 0 when the player chose none.
+    RecenterShortcut toggleKey{};
+    bool toggleSet{};
     static Settings Read(void (*report)(const char*) noexcept) {
         Settings result;
         char text[32]{};
@@ -60,9 +64,12 @@ struct Settings {
         if(length && (length>=sizeof(text) || !Placement::Parse(std::string_view(text,length),result.placement))) report("XR screen placement rejected; using 3 m wide at 3 m");
         length=GetEnvironmentVariableA("F12020VR_RECENTER_KEY",text,sizeof(text));
         if(length && (length>=sizeof(text) || !RecenterShortcut::Parse(std::string_view(text,length),result.recenterKey))) {
-            result.recenterKey={}; report("XR recenter key setting rejected; using F10");
+            result.recenterKey={}; report("XR recenter key setting rejected; using F11");
         }
         result.recenterTilt=Flag(L"F12020VR_RECENTER_TILT");
+        length=GetEnvironmentVariableA("F12020VR_TOGGLE_KEY",text,sizeof(text));
+        if(length && length<sizeof(text) && RecenterShortcut::Parse(std::string_view(text,length),result.toggleKey)) result.toggleSet=result.toggleKey.key!=0;
+        else if(length) report("XR toggle key setting rejected; no toggle key");
         return result;
     }
 };
@@ -87,5 +94,14 @@ inline bool GameInFront() noexcept {
 inline bool RecenterPressed(const RecenterShortcut& key,RecenterPoll& poll) noexcept {
     const bool down=GetAsyncKeyState(static_cast<int>(key.key))<0;
     return poll.Update(key,down,HeldModifiers(),GameInFront());
+}
+// The launcher's request for a recenter by controller or wheel button (recenter_shortcut.h RecenterRequest), for the
+// recenter key's poll only: the file's path comes from F12020VR_RECENTER_REQUEST_FILE the first time. Call it every
+// frame beside RecenterPressed, so a key press in the same frame can't leave the request for a second recenter.
+inline bool RecenterRequested(RecenterPoll& poll) noexcept {
+    try {
+        if(!poll.request.Configured()) poll.request.Configure(EnvironmentPath(L"F12020VR_RECENTER_REQUEST_FILE"));
+        return poll.request.Poll(GetTickCount64(),[](const std::wstring& path) { return DeleteFileW(path.c_str())!=FALSE; });
+    } catch(...) { return false; }
 }
 }

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 // The set-camera thunk (game_hooks_x64.asm) calls f12020vrCameraCommand with the original arguments before the
 // handler runs, and restores every register before entering it (AGENTS.md: whole-program optimisation).
@@ -77,6 +78,71 @@ std::array<float,16> mainWorld{};
 std::mutex mainWorldMutex;
 std::atomic<unsigned> stillReports{};
 
+// Which kind of view the main camera is (docs/research/dx12-camera.md, benchmark camera cycle of 2026-12-02), told by
+// its distance from a camera fixed to the player's car: the car's reflection cube (90 degree square lens, near 0.001,
+// far 200) sits in the car, 0.22-0.27 m from the cockpit camera, about 0.5 m from the T-cam, 1.9-2.0 m from the camera
+// over the nose, 2.7-2.9 m from the nose camera and 5-7.5 m from the chase cameras; replays' TV cameras were 14-70 m
+// away. With car reflections at Medium or below there is no cube; the rear-view mirrors' camera (near 0.05) is then the
+// reference, about 1.9 m from the cockpit camera and 3 m or more from the others. Unknown (neither seen lately) counts
+// as the cockpit, as before the classes existed. While the game switches cameras it sends both for about a second,
+// so a new class must hold for SettleMs before it counts.
+enum class View { Cockpit, Car, Cinematic };
+std::atomic<uintptr_t> cubeHandler{},mirrorHandler{};
+std::atomic<float> cubeX{},cubeY{},cubeZ{},mirrorX{},mirrorY{},mirrorZ{};
+std::atomic<ULONGLONG> cubePlaced{},mirrorPlaced{};
+std::atomic<unsigned> flatViews{}; // FlatCar | FlatCinematic: F12020VR_FLAT_VIEWS, the parts the player keeps flat
+// The rear-view mirrors' camera alternates two lenses (left and right mirror); the first lens seen is the reference
+// one, and its full matrix is kept: fixed to the car, it gives the car's frame (camera shake research and stabilizing).
+std::atomic<float> mirrorLens{},mirrorReferenceLens{};
+std::array<float,16> mirrorWorld{};
+std::mutex mirrorWorldMutex;
+std::atomic<ULONGLONG> mirrorWorldPlaced{};
+// Research (F12020VR_RESEARCH_CAMERA_SHAKE=1): the main camera's pose in the reference mirror's frame, per world
+// command, into camera-shake.csv in the session's log folder (bounded).
+bool shakeOn{};
+FILE* shakeFile{};
+std::mutex shakeMutex;
+unsigned shakeLines{};
+LARGE_INTEGER shakeStart{},shakeFrequency{};
+constexpr unsigned FlatCar=1,FlatCinematic=2;
+constexpr ULONGLONG PlacedMs=300,SettleMs=250;
+std::atomic<int> lastView{-1},settledView{0},candidateView{0};
+std::atomic<ULONGLONG> candidateSince{};
+float Distance(float x,float y,float z) noexcept {
+    const float dx=x-mainX.load(std::memory_order_relaxed),dy=y-mainY.load(std::memory_order_relaxed),dz=z-mainZ.load(std::memory_order_relaxed);
+    return std::sqrt(dx*dx+dy*dy+dz*dz);
+}
+View Classify(float& distance) noexcept {
+    const auto now=GetTickCount64();
+    distance=-1.f;
+    if(const auto placed=cubePlaced.load(std::memory_order_relaxed); placed && now-placed<=PlacedMs) {
+        distance=Distance(cubeX.load(std::memory_order_relaxed),cubeY.load(std::memory_order_relaxed),cubeZ.load(std::memory_order_relaxed));
+        return distance<1.f ? View::Cockpit : distance<10.f ? View::Car : View::Cinematic;
+    }
+    if(const auto placed=mirrorPlaced.load(std::memory_order_relaxed); placed && now-placed<=PlacedMs) {
+        distance=Distance(mirrorX.load(std::memory_order_relaxed),mirrorY.load(std::memory_order_relaxed),mirrorZ.load(std::memory_order_relaxed));
+        return distance<2.6f ? View::Cockpit : distance<12.f ? View::Car : View::Cinematic;
+    }
+    return View::Cockpit;
+}
+// The player keeps this kind of view flat (Graphics > 3D: other car cameras, replays and TV cameras).
+bool FlatView() noexcept {
+    const auto flat=flatViews.load(std::memory_order_relaxed);
+    float distance{};
+    const int instant=int(Classify(distance));
+    const auto tick=GetTickCount64();
+    if(instant==settledView.load(std::memory_order_relaxed)) candidateView.store(instant,std::memory_order_relaxed);
+    else if(candidateView.exchange(instant,std::memory_order_relaxed)!=instant) candidateSince.store(tick,std::memory_order_relaxed);
+    else if(tick-candidateSince.load(std::memory_order_relaxed)>=SettleMs) settledView.store(instant,std::memory_order_relaxed);
+    const auto view=View(settledView.load(std::memory_order_relaxed));
+    // Diagnostics: each change of the settled class, with what told it.
+    const int now=int(view);
+    if(logger && lastView.exchange(now)!=now && reports.fetch_add(1)<200)
+        logger("XR view %s distance=%.2f m (reference %s)",view==View::Cockpit ? "cockpit" : view==View::Car ? "car camera" : "cinematic",double(distance),
+               distance<0 ? "none" : cubePlaced.load() && GetTickCount64()-cubePlaced.load()<=PlacedMs ? "reflection cube" : "mirrors");
+    return (view==View::Car && (flat&FlatCar)) || (view==View::Cinematic && (flat&FlatCinematic));
+}
+
 // The game is paused: the main camera stands still and the reflection camera, which was running, has stopped. Without
 // a reflection camera (reflections off) a pause can't be told from a still car, so it stays 3D.
 bool Paused() noexcept {
@@ -89,20 +155,81 @@ bool DrivingView() noexcept {
     const float x=mainX.load(std::memory_order_relaxed),y=mainY.load(std::memory_order_relaxed),z=mainZ.load(std::memory_order_relaxed);
     // width = 2 tan(fov / 2): 0.3 is 17 degrees, 4 is 127 degrees.
     return farPlane>=5000.f && width>=.3f && width<=4.f && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && x*x+y*y+z*z>=1.f &&
-           mainMoved.load(std::memory_order_relaxed) && !Paused();
+           mainMoved.load(std::memory_order_relaxed) && !Paused() && !FlatView();
 }
 
-// Any other camera's lens: the car's reflection camera marks the game running (see Paused).
-void OtherCamera(int type,const float* payload) noexcept {
-    if(type!=SetCamera && type!=SetProjection) return;
-    const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
-    if(std::fabs(p[eyecamera::Width]-2.f)<.01f && std::fabs(p[eyecamera::Height]-2.f)<.01f && p[0x30/4]<=1000.f && p[0x2c/4]<.01f)
-        reflectionSeen.store(GetTickCount64(),std::memory_order_relaxed);
+// Any other camera's lens: the car's reflection camera marks the game running (see Paused). Its place, and the
+// mirrors', tell the main view's class (Classify).
+void OtherCamera(uintptr_t handler,int type,const float* payload) noexcept {
+    if(type==SetCamera || type==SetProjection) {
+        const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
+        if(std::fabs(p[eyecamera::Width]-2.f)<.01f && std::fabs(p[eyecamera::Height]-2.f)<.01f && p[0x30/4]<=1000.f && p[0x2c/4]<.01f) {
+            reflectionSeen.store(GetTickCount64(),std::memory_order_relaxed);
+            cubeHandler.store(handler,std::memory_order_relaxed);
+        } else if(std::fabs(p[0x2c/4]-.05f)<.005f && p[0x30/4]>=5000.f && p[eyecamera::Width]>.3f && p[eyecamera::Width]<2.f) {
+            mirrorHandler.store(handler,std::memory_order_relaxed);
+            mirrorLens.store(p[eyecamera::Width],std::memory_order_relaxed);
+            float expected=0.f;
+            mirrorReferenceLens.compare_exchange_strong(expected,p[eyecamera::Width]);
+        }
+    }
+    if(type==SetCamera || type==SetWorld) {
+        const float* w=type==SetCamera ? payload+profile->cameraWorld : payload;
+        if(!std::isfinite(w[12]) || !std::isfinite(w[13]) || !std::isfinite(w[14])) return;
+        if(handler==cubeHandler.load(std::memory_order_relaxed)) {
+            cubeX.store(w[12],std::memory_order_relaxed); cubeY.store(w[13],std::memory_order_relaxed); cubeZ.store(w[14],std::memory_order_relaxed);
+            cubePlaced.store(GetTickCount64(),std::memory_order_relaxed);
+        } else if(handler==mirrorHandler.load(std::memory_order_relaxed)) {
+            mirrorX.store(w[12],std::memory_order_relaxed); mirrorY.store(w[13],std::memory_order_relaxed); mirrorZ.store(w[14],std::memory_order_relaxed);
+            mirrorPlaced.store(GetTickCount64(),std::memory_order_relaxed);
+            // The reference mirror's whole matrix: the lens this world goes with is the last one its handler set.
+            if(std::fabs(mirrorLens.load(std::memory_order_relaxed)-mirrorReferenceLens.load(std::memory_order_relaxed))<1e-4f) {
+                std::lock_guard lock(mirrorWorldMutex);
+                std::memcpy(mirrorWorld.data(),w,sizeof(float)*16);
+                mirrorWorldPlaced.store(GetTickCount64(),std::memory_order_relaxed);
+            }
+        }
+    }
 }
 
 // A world command of the main view: records when the camera last moved, and (diagnostics) each still period of at
 // least FrozenMs with its length, to check that driving never freezes the camera that long.
+// Research: one camera-shake.csv line, the main camera (the game's own matrix, before an eye is applied) in the
+// reference mirror's frame: time, position (m, mirror axes), the main camera's three axes in mirror axes, and the
+// mirror's own world position (from its speed: how far its matrix, set for another frame, is off the main one's).
+void RecordShake(const float* world) noexcept {
+    if(!shakeOn) return;
+    try {
+        if(GetTickCount64()-mirrorWorldPlaced.load(std::memory_order_relaxed)>100) return;
+        std::array<float,16> mirror{};
+        { std::lock_guard lock(mirrorWorldMutex); mirror=mirrorWorld; }
+        std::lock_guard lock(shakeMutex);
+        if(!shakeFile) {
+            if(shakeLines) return;
+            char folder[1024]{};
+            const DWORD length=GetEnvironmentVariableA("F12020VR_LOG_DIR",folder,sizeof(folder));
+            if(!length || length>=sizeof(folder)) { shakeLines=1; return; }
+            const std::string path=std::string(folder,length)+"\\camera-shake.csv";
+            if(fopen_s(&shakeFile,path.c_str(),"w") || !shakeFile) { shakeLines=1; return; }
+            fputs("ms,x,y,z,xx,xy,xz,yx,yy,yz,zx,zy,zz,mx,my,mz\n",shakeFile);
+            QueryPerformanceFrequency(&shakeFrequency); QueryPerformanceCounter(&shakeStart);
+        }
+        if(shakeLines>=200000) return;
+        ++shakeLines;
+        LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+        const double ms=1000.0*double(now.QuadPart-shakeStart.QuadPart)/double(shakeFrequency.QuadPart);
+        const float d[3]={world[12]-mirror[12],world[13]-mirror[13],world[14]-mirror[14]};
+        float r[9]{};
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j) r[i*3+j]=world[i*4]*mirror[j*4]+world[i*4+1]*mirror[j*4+1]+world[i*4+2]*mirror[j*4+2];
+        fprintf(shakeFile,"%.2f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f\n",ms,
+                d[0]*mirror[0]+d[1]*mirror[1]+d[2]*mirror[2],d[0]*mirror[4]+d[1]*mirror[5]+d[2]*mirror[6],d[0]*mirror[8]+d[1]*mirror[9]+d[2]*mirror[10],
+                r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],mirror[12],mirror[13],mirror[14]);
+        if(shakeLines%2000==0) fflush(shakeFile);
+    } catch(...) { }
+}
+
 void MainWorld(const float* world) noexcept {
+    RecordShake(world);
     const auto now=GetTickCount64();
     bool changed{};
     {
@@ -176,6 +303,28 @@ void Survey(uintptr_t handler,int type,const float* payload) noexcept {
             report|=std::sqrt(dx*dx+dy*dy+dz*dz)>50.f;
             entry->x=w[12]; entry->y=w[13]; entry->z=w[14];
         }
+        // Research (camera classes): once a second, every camera's place relative to the main view and its activity, to
+        // tell the cockpit from the other car cameras and the cinematic ones (benchmark camera_mode cycle).
+        static ULONGLONG nextPlaces{};
+        static unsigned placeLines{};
+        const auto now=GetTickCount64();
+        if(now>=nextPlaces && placeLines<240) {
+            nextPlaces=now+1000; ++placeLines;
+            const SurveyEntry* main{};
+            for(unsigned i=0;i<surveyUsed;++i) if(survey[i].handler==mainHandler.load()) main=&survey[i];
+            if(main) {
+                char text[1024]{}; int length=snprintf(text,sizeof(text),"XR camera places main=(%.2f,%.2f,%.2f) w=%.3f near=%.3f far=%.0f driving=%u",
+                                                     main->x,main->y,main->z,main->width,main->nearPlane,main->farPlane,unsigned(DrivingView()));
+                for(unsigned i=0;i<surveyUsed && length>0 && length<int(sizeof(text))-96;++i) {
+                    const auto& other=survey[i];
+                    if(&other==main) continue;
+                    const float dx=other.x-main->x,dy=other.y-main->y,dz=other.z-main->z;
+                    length+=snprintf(text+length,sizeof(text)-length," | %llx d=%.2f w=%.2f near=%.3f far=%.0f n=%u",static_cast<unsigned long long>(other.handler&0xfff),
+                                   std::sqrt(dx*dx+dy*dy+dz*dz),other.width,other.nearPlane,other.farPlane,other.commands);
+                }
+                logger("%s",text);
+            }
+        }
         if(!report || entry->lines>=24) return; // the rear-view mirrors switch lens every frame
         ++surveyLines; ++entry->lines;
         logger("XR camera survey handler=%p type=%d main=%u width=%.4f height=%.4f near=%.3f far=%.1f pos=(%.1f,%.1f,%.1f) commands=%u driving=%u",
@@ -221,7 +370,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         const int type=*command;
         if(type!=SetWorld && type!=SetProjection && type!=SetCamera) return;
         Survey(handler,type,payload);
-        if(!MainView(handler,type,payload)) { OtherCamera(type,payload); return; }
+        if(!MainView(handler,type,payload)) { OtherCamera(handler,type,payload); return; }
         // The game's own values, before an eye replaces them.
         if(type==SetCamera || type==SetProjection) {
             const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
@@ -263,6 +412,21 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
         // Research only (F12020VR_RESEARCH_CAMERAS=1): it takes a lock on every camera command of every thread.
         wchar_t research[8]{};
         surveyOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERAS",research,8)==1 && research[0]==L'1';
+        shakeOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERA_SHAKE",research,8)==1 && research[0]==L'1';
+        // Graphics > 3D (F12020VR_FLAT_VIEWS="car,cinematic", DIRT3VR's list): the parts the player keeps on the flat screen.
+        char flat[64]{};
+        const DWORD flatLength=GetEnvironmentVariableA("F12020VR_FLAT_VIEWS",flat,sizeof(flat));
+        unsigned groups{};
+        bool flatValid=flatLength<sizeof(flat);
+        for(std::string_view text(flat,flatValid ? flatLength : 0);flatValid && !text.empty();) {
+            const auto comma=text.find(',');
+            const auto word=text.substr(0,comma);
+            if(word=="car") groups|=FlatCar; else if(word=="cinematic") groups|=FlatCinematic; else flatValid=false;
+            if(comma==std::string_view::npos) break;
+            text.remove_prefix(comma+1);
+        }
+        flatViews.store(flatValid ? groups : 0u);
+        if(log) log("XR flat views car=%u cinematic=%u%s",unsigned((groups&FlatCar)!=0),unsigned((groups&FlatCinematic)!=0),flatValid ? "" : " (setting refused)");
         const auto& selected=Profiles[executable==Executable::Dx12 ? 1 : 0];
         imageBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         auto* target=reinterpret_cast<uint8_t*>(imageBase+selected.handlerRva);

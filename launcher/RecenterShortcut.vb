@@ -4,7 +4,11 @@ Imports System.Windows.Forms
 ' virtual-key code plus Ctrl=1, Alt=2, Shift=4 (the encoding DiRT2VR and GRID2VR use).
 ' Keep Valid identical to RecenterShortcut::Valid in src/recenter_shortcut.h.
 Public NotInheritable Class RecenterShortcut
-    Public Const DefaultKey As Integer = 121 ' F10
+    ' F11, which F1 2020 itself binds to its own head tracking reset (actionmaps\keyboard.xml).
+    Public Const DefaultKey As Integer = 122
+    ' The default before the Controls tab could change it: F10 alone (also the game's menu left-stick click), moved to F11 by
+    ' LauncherSettings.Load.
+    Public Const OldDefaultKey As Integer = 121
 
     Private Sub New()
     End Sub

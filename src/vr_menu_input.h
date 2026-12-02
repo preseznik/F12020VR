@@ -38,6 +38,16 @@ Frame Poll(HWND window,double seconds,const vrmenu::WheelBindings& bindings,bool
 // A wheel's product name for the Wheel page ("" when it is not connected).
 std::string WheelName(const std::string& device) noexcept;
 // Diagnostics.
-struct Devices { unsigned pads{},wheels{}; bool xinputHooked{}; };
+// padScript / padTaps: the research pad script's taps (F12020VR_RESEARCH_PAD) and how many reached the game so far.
+// gameKeys / gameKeysPosted / gameKeysRead: the research game key script (F12020VR_RESEARCH_GAME_KEYS), taps posted, and
+// events the game read through GetRawInputData.
+// gamingInputHooked / gamingInputReads: the game's own controller reads (CM.Windows.Gaming.Input.dll) are hooked, and
+// how many readings it took through them.
+struct Devices { unsigned pads{},wheels{}; bool xinputHooked{}; unsigned padScript{},padTaps{},padCalls{},gameKeys{},gameKeysPosted{},gameKeysRead{};
+                 bool gamingInputHooked{}; unsigned gamingInputReads{}; };
+// The Toggle VR key (0: none), withheld from the game whenever it is pressed during the session.
+void WithholdToggle(UINT key) noexcept;
+// Research: posts the game key script's taps that are due (each frame, with the game's window).
+void ResearchGameKeys(HWND window) noexcept;
 Devices Seen() noexcept;
 }

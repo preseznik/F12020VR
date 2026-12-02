@@ -189,13 +189,65 @@ bool D3D12QueueCopy::Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView
             destination.PlacedFootprint=readback->footprint;
             list_->CopyTextureRegion(&destination,0,0,0,&target,&box);
         }
+        // The coverage probe: five texels of the HUD target (R8G8B8A8, still a copy source) into this slot's readback.
+        bool probed=false;
+        const auto hudDesc=hud->GetDesc();
+        if(hudDesc.Format==DXGI_FORMAT_R8G8B8A8_UNORM && width>=64 && height>=64) {
+            if(!probe_) {
+                Microsoft::WRL::ComPtr<ID3D12Device> device;
+                D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_READBACK;
+                D3D12_RESOURCE_DESC buffer{}; buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width=UINT64(Slots)*ProbePoints*D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+                buffer.Height=1; buffer.DepthOrArraySize=1; buffer.MipLevels=1; buffer.SampleDesc.Count=1; buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if(SUCCEEDED(queue_->GetDevice(IID_PPV_ARGS(&device))))
+                    device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&probe_));
+            }
+            if(probe_) {
+                const UINT xs[ProbePoints]={width*3/100,width*97/100,width*3/100,width*97/100,width/2};
+                const UINT ys[ProbePoints]={height*3/100,height*3/100,height*97/100,height*97/100,height/2};
+                for(unsigned i=0;i<ProbePoints;++i) {
+                    D3D12_TEXTURE_COPY_LOCATION destination{};
+                    destination.pResource=probe_.Get(); destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    destination.PlacedFootprint.Offset=(UINT64(slot_)*ProbePoints+i)*D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+                    destination.PlacedFootprint.Footprint={DXGI_FORMAT_R8G8B8A8_UNORM,1,1,1,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT};
+                    const D3D12_BOX texel{xs[i],ys[i],0,xs[i]+1,ys[i]+1,1};
+                    list_->CopyTextureRegion(&destination,0,0,0,&source,&texel);
+                }
+                probed=true;
+            }
+        }
         const D3D12_RESOURCE_BARRIER after[]={Transition(hud,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET),
                                               Transition(image,imageState,D3D12_RESOURCE_STATE_RENDER_TARGET)};
         list_->ResourceBarrier(2,after);
+        const FLOAT clear[4]{};
+        list_->ClearRenderTargetView(hudView,clear,0,nullptr);
+        if(!Submit()) return false;
+        probeFence_[slot_]=probed ? signaled_ : 0;
+        return true;
     }
+    probeFence_[slot_]=0;
     const FLOAT clear[4]{};
     list_->ClearRenderTargetView(hudView,clear,0,nullptr);
     return Submit();
+}
+
+bool D3D12QueueCopy::TakeCoverage(unsigned& opaque) noexcept {
+    try {
+        if(!probe_ || !fence_) return false;
+        const auto completed=fence_->GetCompletedValue();
+        unsigned newest=Slots;
+        for(unsigned i=0;i<Slots;++i)
+            if(probeFence_[i] && probeFence_[i]<=completed && probeFence_[i]>probeTaken_ && (newest==Slots || probeFence_[i]>probeFence_[newest])) newest=i;
+        if(newest==Slots) return false;
+        const D3D12_RANGE range{SIZE_T(newest)*ProbePoints*D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT,SIZE_T(newest+1)*ProbePoints*D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT};
+        void* mapped{};
+        if(FAILED(probe_->Map(0,&range,&mapped)) || !mapped) return false;
+        opaque=0;
+        for(unsigned i=0;i<ProbePoints;++i) opaque+=static_cast<const uint8_t*>(mapped)[range.Begin+SIZE_T(i)*D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT+3]>=160 ? 1u : 0u;
+        const D3D12_RANGE written{};
+        probe_->Unmap(0,&written);
+        probeTaken_=probeFence_[newest];
+        return true;
+    } catch(...) { return false; }
 }
 
 bool D3D12QueueCopy::Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height) {

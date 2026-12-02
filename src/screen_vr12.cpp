@@ -68,6 +68,10 @@ struct ScreenState {
     // Graphics > Resolution: the share of each eye's field of view kept, in percent (helmet view: only the height). The
     // launcher renders the game that much smaller; the eyes' views are cropped to match (XrRuntime::CropFieldOfView).
     uint32_t fovWidth=100,fovHeight=100;
+    // The Toggle VR key: the headset shows the virtual screen (the game's own view and menus) until it is pressed again.
+    bool forcedScreen{};
+    unsigned padReports{};
+    RecenterPoll togglePoll;
     bool timingStarted{}; // the 3D session's performance summary (frame_timing12.h) was started, or tried
     // Both eyes from one game frame (F12020VR_RESEARCH_ONE_FRAME_STEREO=1, hud_redirect.h): every game frame renders the left
     // eye and its view lists run again for the right eye at its Present.
@@ -93,6 +97,11 @@ struct ScreenState {
     std::vector<D3D12HudTarget> retiredHud;
     D3D12Readback hudCapture;
     bool hudRedirected{},hudUsed{};
+    // A full-screen layer of UI over the 3D scene (an intro's title card on black, a fade, a menu's dimmed backdrop): the
+    // HUD panel then comes in front of the player like the virtual screen, following the view, instead of the HUD's
+    // own place, where it would hang as a dark sheet (D3D12QueueCopy::TakeCoverage). Settles over a few pairs.
+    bool uiCovered{};
+    unsigned coveredRun{},clearRun{};
     // The seat and HUD menu (vr_menu.h) while 3D shows: Tab opens its panel in front of the view.
     vrmenu::Menu menu;
     MenuPanelImage panelImage;
@@ -294,8 +303,43 @@ void TimingWait(ScreenState& state,const LARGE_INTEGER& start) noexcept {
     state.timing.headsetWait+=waited; state.timing.headsetWaitMax=std::max(state.timing.headsetWaitMax,waited); ++state.timing.waits;
 }
 
+// Research (F12020VR_RESEARCH_CAPTURE_AT="20,35.5,60"): captures at seconds since the screen started too, whatever the
+// headset shows then (the next frame after each mark), for scripted menu runs (F12020VR_RESEARCH_PAD).
+struct TimedCaptures {
+    std::vector<double> marks;
+    size_t next{};
+    ULONGLONG start{};
+    bool loaded{};
+};
+TimedCaptures& Timed() { static auto* timed=new TimedCaptures; return *timed; }
+bool TimedCaptureDue() noexcept {
+    try {
+        auto& timed=Timed();
+        if(!timed.loaded) {
+            timed.loaded=true; timed.start=GetTickCount64();
+            wchar_t text[1024]{};
+            const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAPTURE_AT",text,1024);
+            if(length && length<1024) {
+                const std::wstring all(text,length);
+                size_t position=0;
+                while(position<all.size()) {
+                    const auto end=all.find_first_of(L" ,",position);
+                    const auto item=all.substr(position,end==std::wstring::npos ? std::wstring::npos : end-position);
+                    position=end==std::wstring::npos ? all.size() : end+1;
+                    if(!item.empty()) timed.marks.push_back(_wtof(item.c_str()));
+                }
+                std::sort(timed.marks.begin(),timed.marks.end());
+            }
+        }
+        if(timed.next>=timed.marks.size() || double(GetTickCount64()-timed.start)/1000.0<timed.marks[timed.next]) return false;
+        ++timed.next;
+        return true;
+    } catch(...) { return false; }
+}
 bool CaptureDue(const ScreenState& state,uint64_t frame) noexcept {
-    return state.captureRequested && !state.folder.empty() && state.captures<MaxCaptures && (frame==300 || frame%1500==0);
+    if(!state.captureRequested || state.folder.empty()) return false;
+    if(TimedCaptureDue()) return state.captures<MaxCaptures+24;
+    return state.captures<MaxCaptures && (frame==300 || frame%1500==0);
 }
 
 // Lab only: waits for the GPU (a hitch), then writes headset-<name>-<frame>.bmp.
@@ -586,7 +630,21 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                    !state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,panel,width,height,capture ? &state.hudCapture : nullptr) || !overlay.Complete()) {
                     Stop(state,"hud-panel-incomplete"); return true;
                 }
-                submitted=state.pair->SubmitOverlay(float(width)/float(height),state.hud.distance,state.hud.Width(),state.hud.follow,state.hud.RightMetres(),state.hud.UpMetres());
+                unsigned opaque{};
+                if(state.copier.TakeCoverage(opaque)) {
+                    if(opaque>=4) { ++state.coveredRun; state.clearRun=0; } else if(opaque<=1) { ++state.clearRun; state.coveredRun=0; }
+                    const bool covered=state.uiCovered ? state.clearRun<6 : state.coveredRun>=3;
+                    if(covered!=state.uiCovered && log)
+                        log("XR UI %s (opaque points %u of %u)",covered ? "covers the view: the HUD panel comes in front of you" : "no longer covers the view: the HUD panel goes back to its place",
+                            opaque,D3D12QueueCopy::ProbePoints);
+                    state.uiCovered=covered;
+                }
+                if(state.uiCovered) {
+                    const auto& placement=state.settings.placement;
+                    submitted=state.pair->SubmitOverlay(float(width)/float(height),placement.distance,placement.width,true,0.f,0.f);
+                } else {
+                    submitted=state.pair->SubmitOverlay(float(width)/float(height),state.hud.distance,state.hud.Width(),state.hud.follow,state.hud.RightMetres(),state.hud.UpMetres());
+                }
                 if(capture && submitted) SaveCapture(state,state.hudCapture,L"hud",state.pairs+1);
             } else {
                 submitted=state.pair->Submit();
@@ -683,14 +741,32 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             if(SUCCEEDED(chain->GetDesc(&chainDesc)) && chainDesc.OutputWindow) {
                 state.window=chainDesc.OutputWindow;
                 const bool attached=menuinput::Attach(state.window);
+                if(state.settings.toggleSet) menuinput::WithholdToggle(state.settings.toggleKey.key);
                 const auto devices=menuinput::Seen();
-                log("XR menu keys attached=%u xinput_hooked=%u wheels=%u (Tab or the left-stick click opens the seat and HUD menu in 3D)",
-                    unsigned(attached),unsigned(devices.xinputHooked),devices.wheels);
+                log("XR menu keys attached=%u xinput_hooked=%u gaming_input_hooked=%u wheels=%u (Tab or the left-stick click opens the seat and HUD menu in 3D)",
+                    unsigned(attached),unsigned(devices.xinputHooked),unsigned(devices.gamingInputHooked),devices.wheels);
+                if(devices.padScript) log("XR research pad script taps=%u (F12020VR_RESEARCH_PAD)",devices.padScript);
             }
         }
-        if(screen::RecenterPressed(state.settings.recenterKey,state.recenter)) {
+        if(state.stereo && state.settings.toggleSet && screen::RecenterPressed(state.settings.toggleKey,state.togglePoll)) {
+            state.forcedScreen=!state.forcedScreen;
+            // The game's own camera comes back at once: no eye is asked for and a pair in progress is dropped.
+            if(state.forcedScreen) { state.pair.reset(); cockpit::Withdraw(); }
+            log("XR toggle key=%s: the headset shows %s",state.settings.toggleKey.Describe().c_str(),state.forcedScreen ? "the virtual screen until it is pressed again" : "3D when the game drives");
+        }
+        menuinput::ResearchGameKeys(state.window);
+        // Research: whether the game reads the scripted controller (F12020VR_RESEARCH_PAD), every 600 frames.
+        if(state.window && ++state.padReports%300==0) {
+            const auto devices=menuinput::Seen();
+            if(devices.padScript) log("XR research pad calls=%u taps=%u of %u gaming_input_reads=%u",devices.padCalls,devices.padTaps,devices.padScript,devices.gamingInputReads);
+            if(devices.gameKeys) log("XR research game keys posted=%u of %u read=%u",devices.gameKeysPosted,devices.gameKeys,devices.gameKeysRead);
+        }
+        // The recenter key, or the launcher's request for a bound controller or wheel button (Controls tab).
+        const bool recenterKey=screen::RecenterPressed(state.settings.recenterKey,state.recenter);
+        if(screen::RecenterRequested(state.recenter) || recenterKey) {
             state.xr.RequestRecenter(state.settings.recenterTilt);
-            RuntimeLog(("XR recenter requested key="+state.settings.recenterKey.Describe()+(state.settings.recenterTilt ? " tilt=1" : "")).c_str());
+            RuntimeLog(((recenterKey ? "XR recenter requested key="+state.settings.recenterKey.Describe() : std::string("XR recenter requested by controller/wheel button"))+
+                        (state.settings.recenterTilt ? " tilt=1" : "")).c_str());
         }
         const UINT width=UINT(desc.Width),height=desc.Height;
         // After this Present: a frame whose HUD went to the HUD target but not onto the panel is cleared, and the next
@@ -710,7 +786,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         } hudNext{state};
         if(state.stereo) {
             cockpit::SetSceneAspect(float(width)/float(height));
-            const bool stereo=StereoPresent(state,back.Get(),width,height);
+            const bool stereo=!state.forcedScreen && StereoPresent(state,back.Get(),width,height);
             if(stereo!=state.lastStereo && state.switches<64) {
                 ++state.switches; state.lastStereo=stereo;
                 log("XR headset shows %s (pairs=%llu)",stereo ? "3D" : "the virtual screen",static_cast<unsigned long long>(state.pairs));

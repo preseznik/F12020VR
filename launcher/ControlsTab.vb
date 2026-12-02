@@ -1,0 +1,355 @@
+Imports System.Drawing
+Imports System.Windows.Forms
+
+' The launcher's Controls tab (MainForm.BuildControls): the controls features of DIRT3VR, GRID2VR, DiRT2VR and
+' GRIDAUTOSPORTVR that apply to F1 2020 (docs/research/controls.md):
+' - Recenter: the key, a controller or wheel button (RecenterDevice.vb, SessionControls.vb), keep the horizon level;
+'   the Toggle VR key (LauncherSettings.ToggleVrKey). From DIRT3VR's "VR and seat controls".
+' - Seat and HUD menu: its fixed keys and Xbox buttons beside a wheel button for each action (wheel.txt,
+'   SeatMenuWheel.vb), GRIDAUTOSPORTVR's panel controls table.
+' - Controllers: the Live input and force feedback window (DrivingInputMonitor.vb) with F1 2020's own presets.
+' F1 2020 binds, calibrates and drives force feedback for every device itself (its Controls menu, saved in the player's
+' profile), so the other mods' driving bindings, wheel rotation and force feedback shaping are not carried.
+' Everything here is kept with Save settings or Launch VR, like the rest of the launcher.
+Public NotInheritable Class ControlsTab
+    Private ReadOnly owner As Form
+    Private ReadOnly context As InstallContext
+    Private ReadOnly notify As Action(Of String)
+    Private ReadOnly tips As ToolTip
+    Private ReadOnly recenterKeyButton As New Button With {.Name = "RecenterKey", .AutoSize = True}
+    Private ReadOnly recenterNote As New Label With {.Name = "RecenterKeyNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False}
+    Private ReadOnly recenterDeviceButton As New Button With {.Name = "RecenterButton", .AutoSize = True, .UseMnemonic = False}
+    Private ReadOnly clearRecenterDevice As New Button With {.Name = "ClearRecenterButton", .Text = "Clear", .AutoSize = True}
+    Private ReadOnly keepLevel As New CheckBox With {.Name = "RecenterKeepLevel", .Text = "Keep the horizon level (recommended)", .AutoSize = True}
+    Private ReadOnly toggleKeyButton As New Button With {.Name = "ToggleVrKey", .AutoSize = True}
+    Private ReadOnly noToggleKey As New Button With {.Name = "NoToggleVrKey", .Text = "None", .AutoSize = True}
+    Private ReadOnly wheelButtons(SeatMenuWheel.Names.Length - 1) As Button
+    Private ReadOnly wheelClear(SeatMenuWheel.Names.Length - 1) As Button
+    Private ReadOnly liveInput As New Button With {.Name = "LiveInput", .Text = "Live input and force feedback…", .AutoSize = True}
+    Private ReadOnly names As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+    Private recenterKey, recenterModifiers, toggleKey, toggleModifiers As Integer
+    Private recenterDevice As RecenterDeviceBinding
+    ' The wheel buttons shown, and as wheel.txt holds them (Commit writes the difference).
+    Private wheel, savedWheel As SeatMenuWheel
+    ' "recenter" or "toggle" while a key button waits for a key.
+    Private capturing As String = ""
+
+    Public Sub New(owner As Form, context As InstallContext, settings As LauncherSettings, notify As Action(Of String), tips As ToolTip)
+        Me.owner = owner : Me.context = context : Me.notify = notify : Me.tips = tips
+        recenterKey = settings.RecenterKey : recenterModifiers = settings.RecenterModifiers
+        toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
+        recenterDevice = settings.RecenterDevice
+        keepLevel.Checked = settings.RecenterKeepLevel
+        For Each item In If(settings.ControllerNames, New Dictionary(Of String, String)())
+            names(item.Key) = item.Value
+        Next
+        LoadWheel()
+    End Sub
+
+    Private Sub LoadWheel()
+        Try
+            savedWheel = SeatMenuWheel.Load(context)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            savedWheel = New SeatMenuWheel()
+            notify("The seat menu's wheel buttons could not be read: " & ex.Message)
+        End Try
+        wheel = savedWheel.Copy()
+    End Sub
+
+    Public Sub Build(body As Control)
+        BuildRecenter(body)
+        BuildSeatMenu(body)
+        BuildControllers(body)
+    End Sub
+
+    Private Shared Function Note(name As String, text As String) As Label
+        Return New Label With {.Name = name, .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False, .Text = text}
+    End Function
+
+    Private Shared Function Row(name As String, ParamArray items As Control()) As FlowLayoutPanel
+        Dim panel As New FlowLayoutPanel With {.Name = name, .AutoSize = True, .WrapContents = True, .Margin = New Padding(0)}
+        panel.Controls.AddRange(items)
+        Return panel
+    End Function
+
+    ' Recenter: the key, a controller or wheel button, the horizon; and the Toggle VR key.
+    Private Sub BuildRecenter(body As Control)
+        Dim section = LauncherLayout.Section(body, "Recenter")
+        LauncherLayout.Field(section, "Recenter key", Row("RecenterKeyRow", recenterKeyButton))
+        section.Controls.Add(recenterNote)
+        LauncherLayout.Field(section, "Controller / wheel button", Row("RecenterButtonRow", recenterDeviceButton, clearRecenterDevice))
+        section.Controls.Add(Note("RecenterButtonNote", "Optional: a controller, wheel or button-box button (or D-pad / hat direction) that also recenters while F1 2020 is in front, so you can recenter without the keyboard. F12020VR reads the device without taking it over and sends nothing to the game; F1 2020 still receives the button, so pick one it doesn't use."))
+        section.Controls.Add(keepLevel)
+        section.Controls.Add(Note("RecenterKeepLevelNote", "On: recentering turns the view to face forward and keeps the horizon level, however your head is tilted. Off: the key or button also resets pitch and roll, so the way you hold your head when you press it becomes level; useful if your headset sits tilted."))
+        LauncherLayout.Field(section, "Toggle VR key", Row("ToggleVrKeyRow", toggleKeyButton, noToggleKey))
+        section.Controls.Add(Note("ToggleVrKeyNote", "In a 3D session this key switches the headset from 3D to the virtual screen, which shows F1 2020's own view, until you press it again: for a view that looks wrong or uncomfortable. F12 by default, as F1 2020 uses F1 to F11 itself; None turns it off."))
+        AddHandler recenterKeyButton.Click, Sub() BeginKeyCapture("recenter")
+        AddHandler toggleKeyButton.Click, Sub() BeginKeyCapture("toggle")
+        For Each button In {recenterKeyButton, toggleKeyButton}
+            AddHandler button.LostFocus, Sub()
+                                             If capturing = "" Then Return
+                                             capturing = "" : UpdateLabels()
+                                         End Sub
+        Next
+        AddHandler noToggleKey.Click, Sub() ClearToggleKey()
+        AddHandler recenterDeviceButton.Click, Sub()
+                                                   Using dialog As New RecenterDeviceForm(DrivingInput.LibraryPath(context), accept:=AddressOf RecenterButtonProblem)
+                                                       Dim chosen = dialog.ShowDialog(owner) = DialogResult.OK
+                                                       Remember(dialog.Seen)
+                                                       If chosen AndAlso dialog.Binding IsNot Nothing Then SetRecenterDevice(dialog.Binding)
+                                                   End Using
+                                               End Sub
+        AddHandler clearRecenterDevice.Click, Sub() SetRecenterDevice(Nothing)
+        tips.SetToolTip(recenterKeyButton, "Click, then press the key or key combination that recenters the headset view while F1 2020 is in front.")
+        tips.SetToolTip(toggleKeyButton, "Click, then press the key or key combination that switches between 3D and the virtual screen while F1 2020 is in front.")
+        UpdateLabels()
+    End Sub
+
+    ' The seat and HUD menu: each action's fixed key and Xbox button, and its wheel button (wheel.txt).
+    Private Sub BuildSeatMenu(body As Control)
+        Dim section = LauncherLayout.Section(body, "Seat and HUD menu")
+        section.Controls.Add(Note("SeatMenuControlsNote", "In 3D the seat and HUD menu (Seat & HUD tab) works with the keyboard key and Xbox controller button shown beside each action. A wheel or button box can work it too: bind a button to each action here, or in the headset on the menu's Wheel page. Bind one to Open, save and close, and you can open the menu without the keyboard. The wheel's first hat moves without a binding; PgUp / PgDn (LB / RB) and − / + (LT / RT) set the HUD's distance and size."))
+        For i = 0 To SeatMenuWheel.Names.Length - 1
+            Dim index = i
+            ' The wheel button first; the fixed key and Xbox button after it, wrapping below on a narrow window.
+            Dim fixedKeys As New Label With {.Name = "SeatMenuKeys" & i.ToString(Globalization.CultureInfo.InvariantCulture), .AutoSize = True, .UseMnemonic = False,
+                                             .Text = "or " & SeatMenuWheel.KeyboardKeys(i) & " · " & SeatMenuWheel.XboxButtons(i), .Margin = New Padding(6, 9, 0, 0)}
+            wheelButtons(i) = New Button With {.Name = "SeatMenuWheel" & i.ToString(Globalization.CultureInfo.InvariantCulture), .AutoSize = False, .Size = New Size(230, 32), .AutoEllipsis = True, .UseMnemonic = False, .TextAlign = ContentAlignment.MiddleLeft}
+            wheelClear(i) = New Button With {.Name = "SeatMenuWheelClear" & i.ToString(Globalization.CultureInfo.InvariantCulture), .Text = "Clear", .AutoSize = True}
+            LauncherLayout.Field(section, SeatMenuWheel.Labels(i), Row("SeatMenuRow" & i.ToString(Globalization.CultureInfo.InvariantCulture), wheelButtons(i), wheelClear(i), fixedKeys))
+            AddHandler wheelButtons(i).Click, Sub() BindWheelButton(index)
+            AddHandler wheelClear(i).Click, Sub() ClearWheelButton(index)
+        Next
+        section.Controls.Add(Note("SeatMenuWheelNote", "Wheel buttons are kept with Save settings or Launch VR and work from the next session; what you bind on the menu's Wheel page shows here after the session. The menu takes a button only while it is open, except Open, save and close; F1 2020 also receives it."))
+        UpdateWheelLabels()
+    End Sub
+
+    ' Controllers: the live input window; driving bindings stay F1 2020's own.
+    Private Sub BuildControllers(body As Control)
+        Dim section = LauncherLayout.Section(body, "Controllers")
+        LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
+        section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
+        section.Controls.Add(Note("DrivingControlsNote", "Driving bindings, calibration and force feedback strength are F1 2020's own: set them in the game's Controls settings (Game Options → Settings), which show on the flat screen in the headset. F1 2020 keeps them in your save, with its own presets for many wheels and pedals; F12020VR doesn't change them."))
+        AddHandler liveInput.Click, Sub()
+                                        Using monitor As New DrivingInputMonitor(DrivingInput.LibraryPath(context), ControllerPresets.Load(context))
+                                            monitor.ShowDialog(owner)
+                                            Remember(monitor.Seen)
+                                        End Using
+                                    End Sub
+    End Sub
+
+    ' Device names for the wheel button labels.
+    Private Sub Remember(seen As IReadOnlyDictionary(Of String, String))
+        If seen Is Nothing OrElse seen.Count = 0 Then Return
+        For Each item In seen
+            names(item.Key) = item.Value
+        Next
+        UpdateWheelLabels()
+    End Sub
+
+    ' The launcher's settings from this tab (MainForm.ReadSettings).
+    Public Sub Read(settings As LauncherSettings)
+        settings.RecenterKey = recenterKey : settings.RecenterModifiers = recenterModifiers
+        settings.ToggleVrKey = toggleKey : settings.ToggleVrModifiers = toggleModifiers
+        settings.RecenterDevice = recenterDevice
+        settings.RecenterKeepLevel = keepLevel.Checked
+        settings.RememberControllers(names)
+    End Sub
+
+    ' After Save settings or Launch VR: writes the wheel buttons for the next session. Not while F1 2020 runs (the game
+    ' saves its own copy when the player saves the menu). Returns what to add to the notice, or "".
+    Public Function Commit() As String
+        If wheel.SameAs(savedWheel) Then Return ""
+        If GameBusy.Invoke() Then Return " The seat menu's wheel buttons were not saved while F1 2020 runs: save again after it closes."
+        Try
+            wheel.Save(context)
+            savedWheel = wheel.Copy()
+            Return ""
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return " The seat menu's wheel buttons could not be saved: " & ex.Message
+        End Try
+    End Function
+
+    ' Whether a VR session or F1 2020 runs now; tests may replace it.
+    Public Shared Property GameBusy As Func(Of Boolean) = Function() VrSession.Running() OrElse InstallContext.GameRunning()
+
+    ' After a session: the wheel buttons the player saved on the menu's Wheel page. Unsaved changes here are kept.
+    Public Sub Reload()
+        Dim unsaved = Not wheel.SameAs(savedWheel)
+        Dim pending = wheel
+        LoadWheel()
+        If unsaved Then wheel = pending
+        UpdateWheelLabels()
+    End Sub
+
+    ' "recenter" or "toggle": the next key pressed sets it (public for the launcher tests).
+    Public Sub BeginKeyCapture(which As String)
+        capturing = which
+        UpdateLabels()
+        notify("Press the new " & If(which = "toggle", "Toggle VR", "recenter") & " key, with Ctrl, Alt or Shift if you like. Esc cancels.")
+    End Sub
+
+    ' One key press while a key button waits for a key (MainForm.ProcessCmdKey; public for the launcher tests).
+    Public Function CaptureKey(keyData As Keys) As Boolean
+        If capturing = "" Then Return False
+        If RecenterShortcut.IsModifierOnly(keyData) Then Return True
+        Dim which = capturing
+        Dim title = If(which = "toggle", "Toggle VR", "Recenter")
+        If keyData = Keys.Escape Then
+            capturing = "" : UpdateLabels()
+            notify(title & " key unchanged.")
+            Return True
+        End If
+        Dim key = CInt(keyData And Keys.KeyCode), modifiers = RecenterShortcut.Modifiers(keyData)
+        Dim problem = KeyProblem(which, key, modifiers)
+        If problem <> "" Then
+            notify(RecenterShortcut.Describe(key, modifiers) & " can't be used. " & problem & " Esc cancels.")
+            Return True
+        End If
+        If which = "toggle" Then toggleKey = key : toggleModifiers = modifiers Else recenterKey = key : recenterModifiers = modifiers
+        capturing = "" : UpdateLabels()
+        Dim own = GameKey(key, modifiers)
+        notify(title & " key set to " & RecenterShortcut.Describe(key, modifiers) & "." & If(own = "", "", " F1 2020 uses it too (" & own & ").") & " Save settings or Launch VR to keep it.")
+        Return True
+    End Function
+
+    ' F1 2020's own keyboard action for a key alone, or "" (the game's actionmaps\keyboard.xml: F1 to F11).
+    Private Shared ReadOnly GameFunctionKeys As String() = {"menu extra and MFD tab one", "menu extra and MFD tab two", "MFD tab three", "MFD tab four", "menu tab left and MFD tab five",
+        "menu tab right", "menu trigger left", "menu trigger right", "menu right-stick click", "menu left-stick click", "its own head tracking reset"}
+
+    Public Shared Function GameKey(key As Integer, modifiers As Integer) As String
+        Return If(modifiers = 0 AndAlso key >= 112 AndAlso key <= 122, GameFunctionKeys(key - 112), "")
+    End Function
+
+    ' Why a key can't recenter or toggle VR, or "": Windows shortcuts, the other one's key and the seat menu's Tab.
+    Private Function KeyProblem(which As String, key As Integer, modifiers As Integer) As String
+        If Not RecenterShortcut.Valid(key, modifiers) Then Return "Choose another key; Windows shortcuts such as Alt+Tab are reserved."
+        If key = 9 AndAlso modifiers = 0 Then Return "Tab opens the seat and HUD menu in 3D."
+        If which = "toggle" Then Return LauncherSettings.ToggleVrKeyProblem(key, modifiers, recenterKey, recenterModifiers)
+        If toggleKey <> 0 AndAlso key = toggleKey AndAlso modifiers = toggleModifiers Then Return RecenterShortcut.Describe(key, modifiers) & " toggles VR."
+        Return ""
+    End Function
+
+    ' Public for the launcher tests: no Toggle VR key.
+    Public Sub ClearToggleKey()
+        toggleKey = 0 : toggleModifiers = 0
+        If capturing = "toggle" Then capturing = ""
+        UpdateLabels()
+        notify("Toggle VR key removed: nothing switches the headset to the virtual screen during a session. Save settings or Launch VR to keep it.")
+    End Sub
+
+    ' Why a button can't recenter, or "" (RecenterDeviceForm's accept check).
+    Public Function RecenterButtonProblem(binding As RecenterDeviceBinding) As String
+        If binding.Xbox AndAlso binding.Input = "button:6" Then Return "The left-stick click opens the seat and HUD menu."
+        Dim button = WheelButtonOf(binding)
+        If button >= 0 Then
+            Dim action = wheel.ActionOf(binding.DeviceId, button)
+            If action >= 0 Then Return binding.Control() & " on " & binding.DeviceName & " works the seat menu (" & SeatMenuWheel.Labels(action) & ")."
+        End If
+        Return ""
+    End Function
+
+    ' Public for the launcher tests; the dialog sets it after a button press.
+    Public Sub SetRecenterDevice(value As RecenterDeviceBinding)
+        If value IsNot Nothing Then
+            value.Validate()
+            Dim problem = RecenterButtonProblem(value)
+            If problem <> "" Then notify(problem & " Choose another button for recentering.") : Return
+            If Not value.Xbox Then names(value.DeviceId) = value.DeviceName
+        End If
+        recenterDevice = value
+        UpdateLabels()
+        notify(If(value Is Nothing, "Controller / wheel recenter cleared.", "Recenter button set to " & value.Describe() & ".") & " Save settings or Launch VR to keep it.")
+    End Sub
+
+    ' A DirectInput button's index, or -1 (an Xbox button or a hat direction).
+    Private Shared Function WheelButtonOf(binding As RecenterDeviceBinding) As Integer
+        If binding Is Nothing OrElse binding.Xbox OrElse Not binding.Input.StartsWith("button:", StringComparison.Ordinal) Then Return -1
+        Return Integer.Parse(binding.Input.Substring(7), Globalization.CultureInfo.InvariantCulture)
+    End Function
+
+    ' Why a button can't work the seat menu, or "" (RecenterDeviceForm's accept check).
+    Public Function WheelButtonProblem(binding As RecenterDeviceBinding) As String
+        If binding.Xbox Then Return "An Xbox controller works the menu with its own buttons (beside each action); bind a wheel or button-box button here."
+        Dim button = WheelButtonOf(binding)
+        If button < 0 Then Return "The menu takes wheel buttons; a hat moves in the menu without a binding."
+        If recenterDevice IsNot Nothing AndAlso recenterDevice.SameInput(binding) Then Return binding.Control() & " on " & binding.DeviceName & " recenters the view."
+        If Not SeatMenuWheel.Valid(binding.DeviceId, button) Then Return "The menu can't use " & binding.Control() & "."
+        Return ""
+    End Function
+
+    Private Sub BindWheelButton(index As Integer)
+        Using dialog As New RecenterDeviceForm(DrivingInput.LibraryPath(context), "Seat menu: " & SeatMenuWheel.Labels(index),
+                                               "Press the wheel or button-box button that should " & SeatMenuWheel.Labels(index).ToLowerInvariant() & " in the seat and HUD menu.",
+                                               AddressOf WheelButtonProblem)
+            Dim chosen = dialog.ShowDialog(owner) = DialogResult.OK
+            Remember(dialog.Seen)
+            If chosen AndAlso dialog.Binding IsNot Nothing Then SetWheelButton(index, dialog.Binding)
+        End Using
+    End Sub
+
+    ' Public for the launcher tests; the dialog sets it after a button press. A button holds one action, as on the
+    ' menu's Wheel page: it leaves the action it had.
+    Public Sub SetWheelButton(index As Integer, value As RecenterDeviceBinding)
+        Dim problem = WheelButtonProblem(value)
+        If problem <> "" Then notify(problem) : Return
+        Dim button = WheelButtonOf(value)
+        Dim before = wheel.ActionOf(value.DeviceId, button)
+        wheel.Assign(index, value.DeviceId, button)
+        names(value.DeviceId) = value.DeviceName
+        UpdateWheelLabels()
+        notify(SeatMenuWheel.Labels(index) & ": " & wheel.Describe(index, names) & If(before >= 0 AndAlso before <> index, " (no longer " & SeatMenuWheel.Labels(before) & ")", "") & ". Save settings or Launch VR to keep it.")
+    End Sub
+
+    Public Sub ClearWheelButton(index As Integer)
+        If Not wheel.Bound(index) Then Return
+        wheel.Clear(index)
+        UpdateWheelLabels()
+        notify(SeatMenuWheel.Labels(index) & ": no wheel button. Save settings or Launch VR to keep it.")
+    End Sub
+
+    Private Sub UpdateLabels()
+        recenterKeyButton.Text = If(capturing = "recenter", "Press a key…", RecenterShortcut.Describe(recenterKey, recenterModifiers))
+        Dim own = GameKey(recenterKey, recenterModifiers)
+        recenterNote.Text = "Press " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " while F1 2020 is in front to recenter the view. " &
+            If(own = "", "F1 2020 also receives the key; it uses F1 to F11 itself.",
+               If(recenterKey = RecenterShortcut.DefaultKey, "It is F1 2020's own head tracking reset too, the same job.",
+                  "F1 2020 uses " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " too (" & own & "); another key, or Ctrl or Shift with it, avoids that."))
+        recenterDeviceButton.Text = If(recenterDevice Is Nothing, "Bind a button…", recenterDevice.Describe())
+        clearRecenterDevice.Enabled = recenterDevice IsNot Nothing
+        toggleKeyButton.Text = If(capturing = "toggle", "Press a key…", If(toggleKey = 0, "None", RecenterShortcut.Describe(toggleKey, toggleModifiers)))
+        noToggleKey.Enabled = toggleKey <> 0
+    End Sub
+
+    Private Sub UpdateWheelLabels()
+        For i = 0 To wheelButtons.Length - 1
+            If wheelButtons(i) Is Nothing Then Continue For
+            wheelButtons(i).Text = If(wheel.Bound(i), wheel.Describe(i, names), "Bind a wheel button…")
+            wheelClear(i).Enabled = wheel.Bound(i)
+            tips.SetToolTip(wheelButtons(i), If(wheel.Bound(i), wheel.Describe(i, names), "Click, then press the wheel or button-box button for " & SeatMenuWheel.Labels(i).ToLowerInvariant() & "."))
+        Next
+    End Sub
+
+    ' For the launcher tests.
+    Public ReadOnly Property RecenterKeyText As String
+        Get
+            Return recenterKeyButton.Text
+        End Get
+    End Property
+
+    Public ReadOnly Property RecenterButtonText As String
+        Get
+            Return recenterDeviceButton.Text
+        End Get
+    End Property
+
+    Public ReadOnly Property ToggleKeyText As String
+        Get
+            Return toggleKeyButton.Text
+        End Get
+    End Property
+
+    Public Function WheelText(index As Integer) As String
+        Return wheelButtons(index).Text
+    End Function
+End Class

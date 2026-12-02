@@ -9,6 +9,7 @@
 #include "frame_timing12.h"
 #include "hud_redirect.h"
 #include "scene_constants.h"
+#include "steady_camera.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -115,6 +116,9 @@ void Initialize() {
             unsigned(state.enabled),unsigned(state.vr),unsigned(state.supported),unsigned(state.labBackground),hash.c_str());
         if(!state.supported) { Log("Unsupported executable: every instrumentation refused; dxgi exports remain pass-through"); return; }
         if(backgroundplay::Requested()) backgroundplay::Install(Log);
+        // Skipped intro logos and transition videos (F12020VR_SKIP_MOVIES=1) also for a normal Launch: the desktop
+        // session places this proxy without VR (ProJict 8f2c8569).
+        if(Flag(L"F12020VR_SKIP_MOVIES")) videoplayback::Install(Log);
         // Research (F12020VR_RESEARCH_D3D12_DEBUG=1): the D3D12 debug layer, enabled before the game creates its device.
         if(Flag(L"F12020VR_RESEARCH_D3D12_DEBUG")) {
             using DebugFn=HRESULT (WINAPI*)(REFIID,void**);
@@ -125,6 +129,8 @@ void Initialize() {
             if(enabled) debug->EnableDebugLayer();
             Log("Research: D3D12 debug layer enabled=%u",unsigned(enabled));
         }
+        // Steady camera in VR (steady_camera.h): the game's own camera movement and shakes off for the session.
+        if(state.vr && steadycamera::Requested()) steadycamera::Install(Log);
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);
