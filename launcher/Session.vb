@@ -138,6 +138,9 @@ Public Class VrSessionOptions
     Public Property SharedOncePerPair As Boolean
     ' Lab runs: the 3D render scale for this session only (50-150 %).
     Public Property RenderScale As Integer
+    ' Lab runs: the 3D field of view for this session only (percent, 0 = the saved one), and helmet view.
+    Public Property FieldOfView As Integer
+    Public Property HelmetView As Boolean
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
     Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
     Public Property BenchmarkCamera As String = ""
@@ -243,6 +246,8 @@ Public Class VrSession
             If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
             If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
             If options.RenderScale > 0 Then settings.VrRenderScale = options.RenderScale
+            If options.HelmetView Then settings.VrHelmetView = True
+            If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
             If options.LighterReflections Then settings.LighterReflections = True
             If options.SharedOncePerPair Then settings.SharedOncePerPair = True
             settings.Validate()
@@ -251,21 +256,23 @@ Public Class VrSession
             Progress("Checking " & runtime.Name & " and the headset…", "Checking")
             Dim headset = VrRuntime.ReadHeadsetAsync(context, settings, selectedRuntime:=runtime, layers:=layers).GetAwaiter().GetResult()
             ' Stereo copies each eye's game frame 1:1 into the headset (D3D12 copies don't scale), so the game renders at the
-            ' headset's per-eye size times the render scale. The virtual screen keeps the chosen window size.
+            ' headset's per-eye size times the render scale, cropped by the 3D field of view (the eyes' views are cropped to
+            ' match). The virtual screen keeps the chosen window size.
             Dim stereo = options.Stereo.GetValueOrDefault(settings.VrStereo)
-            Dim scene = If(stereo, headset.SceneSize(headset.EffectiveScale(settings.VrRenderScale)), New System.Drawing.Size(settings.VrWindowWidth, settings.VrWindowHeight))
+            Dim scene = If(stereo, headset.CroppedSceneSize(headset.EffectiveScale(settings.VrRenderScale), settings.VrFovWidth(), settings.VrFovHeight()),
+                           New System.Drawing.Size(settings.VrWindowWidth, settings.VrWindowHeight))
             Dim logFolder = CreateLogFolder()
             status.LogFolder = logFolder
             Dim payload = If(options.Research, Package.ResearchProxyPayload, Package.ProxyPayload)
             Dim proxyHash = SafeFiles.Hash(Package.Verified(context, payload))
             File.WriteAllLines(Path.Combine(logFolder, "session.txt"), {
                 "launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "game=" & context.GameRoot, "runtime=" & runtime.Mode & " " & runtime.ManifestPath,
-                "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
+                "headset=" & headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
                 "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
-                "render_scale=" & settings.VrRenderScale, "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
@@ -295,6 +302,14 @@ Public Class VrSession
                 start.Environment("F12020VR_SEAT") = settings.SeatEnvironment()
                 start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
             End If
+            ' The 3D field of view (DIRT3VR's contract): only a share under 100 % is passed, and only for 3D.
+            For Each item In {("F12020VR_VR_FOV_WIDTH", settings.VrFovWidth()), ("F12020VR_VR_FOV_HEIGHT", settings.VrFovHeight())}
+                If stereo AndAlso item.Item2 < 100 Then
+                    start.Environment(item.Item1) = item.Item2.ToString(Globalization.CultureInfo.InvariantCulture)
+                Else
+                    start.Environment.Remove(item.Item1)
+                End If
+            Next
             VrApiLayers.Configure(start, layers)
             ' The research switches (F12020VR_RESEARCH_*), for the DX11 research proxy and the DX12 proxy alike.
             If options.ResearchEnvironment.Count > 0 Then

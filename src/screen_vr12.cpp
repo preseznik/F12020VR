@@ -9,6 +9,7 @@
 #include "cockpit_vr.h"
 #include "video_playback.h"
 #include "d3d12_copy.h"
+#include "headset_resolution.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
 #include "scene_constants.h"
@@ -63,6 +64,9 @@ struct ScreenState {
     std::optional<XrRuntime::Frame> pair;
     unsigned expectEye{};
     unsigned sharedSkipEye{}; // Graphics > Performance: the eye whose frame leaves the shared work out this pair
+    // Graphics > Resolution: the share of each eye's field of view kept, in percent (helmet view: only the height). The
+    // launcher renders the game that much smaller; the eyes' views are cropped to match (XrRuntime::CropFieldOfView).
+    uint32_t fovWidth=100,fovHeight=100;
     // Both eyes from one game frame (F12020VR_RESEARCH_ONE_FRAME_STEREO=1, hud_redirect.h): every game frame renders the left
     // eye and its view lists run again for the right eye at its Present.
     bool oneFrame{};
@@ -143,6 +147,8 @@ void Stop(ScreenState& state,const char* reason) noexcept {
 // Opens the XR session with image zero at the back buffer's size and format family.
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
     if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo)) { Stop(state,"initialization"); return false; }
+    // The 3D eyes' field of view, cropped as the launcher cropped the game's size (the virtual screen is never cropped).
+    if(state.stereo && !state.xr.CropFieldOfView(float(state.fovWidth)/100.f,float(state.fovHeight)/100.f)) { Stop(state,"field-of-view"); return false; }
     if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
         hudredirect::SetTarget({}); state.hudRedirected=false;
         if(state.hudTarget.texture) state.retiredHud.push_back(state.hudTarget);
@@ -198,10 +204,10 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         vrmenu::WheelBindings wheel{};
         if(!state.dataFolder.empty()) {
             std::ifstream input(state.dataFolder/L"wheel.txt",std::ios::binary);
-            std::string text(4096,'\0');
-            input.read(text.data(),std::streamsize(text.size()));
-            text.resize(size_t(std::max<std::streamsize>(input.gcount(),0)));
-            wheel=vrmenu::ParseBindings(text);
+            std::string bindings(4096,'\0');
+            input.read(bindings.data(),std::streamsize(bindings.size()));
+            bindings.resize(size_t(std::max<std::streamsize>(input.gcount(),0)));
+            wheel=vrmenu::ParseBindings(bindings);
         }
         state.menu=vrmenu::Menu(seat,state.hud,wheel);
         unsigned bound{};
@@ -220,6 +226,11 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         const DWORD length=GetEnvironmentVariableA("F12020VR_SCENE",scene,sizeof(scene));
         if(auto log=logger.load()) log("XR stereo eye resolution requested=%s back_buffer=%llux%u",length && length<sizeof(scene) ? scene : "unset",
                                       static_cast<unsigned long long>(back.Width),back.Height);
+    }
+    if(state.stereo) {
+        // An invalid crop stops VR: the launcher already rendered the game smaller, so an uncropped view would stretch.
+        if(!ReadFovCrop(state.fovWidth,state.fovHeight)) { Stop(state,"field-of-view-setting"); return false; }
+        if(auto log=logger.load()) log("XR field of view width=%u%% height=%u%%",state.fovWidth,state.fovHeight);
     }
     if(auto log=logger.load()) log("XR screen width=%.2f m distance=%.2f m recenter_key=%s tilt=%u lab_capture=%u",state.settings.placement.width,
                                   state.settings.placement.distance,state.settings.recenterKey.Describe().c_str(),unsigned(state.settings.recenterTilt),

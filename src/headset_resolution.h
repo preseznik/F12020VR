@@ -23,6 +23,29 @@ struct HeadsetResolutionRequest {
         return true;
     }
 };
+// The VR field of view the launcher asks for (F12020VR_VR_FOV_WIDTH / _HEIGHT, percent, set only under 100): false when
+// one is set but out of bounds. The launcher already rendered the game's back buffer that much smaller, so the eyes'
+// field of view must be cropped to match or the picture would stretch.
+inline bool ReadFovCrop(uint32_t& width,uint32_t& height) noexcept {
+    const auto read=[](const wchar_t* name,uint32_t& percent) {
+        wchar_t value[8]{};
+        const auto length=GetEnvironmentVariableW(name,value,8);
+        if(!length) { percent=100; return GetLastError()==ERROR_ENVVAR_NOT_FOUND; }
+        if(length>3) return false;
+        percent=0;
+        for(unsigned i=0;i<length;++i) {
+            if(value[i]<L'0' || value[i]>L'9') return false;
+            percent=percent*10+uint32_t(value[i]-L'0');
+        }
+        return true;
+    };
+    width=height=100;
+    if(!read(L"F12020VR_VR_FOV_WIDTH",width) || !read(L"F12020VR_VR_FOV_HEIGHT",height) || !ValidFovWidth(width) || !ValidFovHeight(height)) {
+        width=height=100;
+        return false;
+    }
+    return true;
+}
 inline bool ReadResolution(HeadsetResolutionRequest& request) noexcept {
     const auto number=[](const wchar_t* name) -> unsigned {
         wchar_t value[16]{};

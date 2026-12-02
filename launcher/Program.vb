@@ -129,6 +129,16 @@ Public Module Program
             If Not Integer.TryParse(scale, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, percent) OrElse percent < 50 OrElse percent > 150 Then Throw New ArgumentException("--render-scale takes 50 to 150 (percent).")
             result.RenderScale = percent
         End If
+        result.HelmetView = arguments.Contains("--helmet-view")
+        Dim fov = Argument(arguments, "--fov", "")
+        If fov <> "" Then
+            Dim percent As Integer
+            Dim lowest = LauncherSettings.MinimumFieldOfView(result.HelmetView)
+            If Not Integer.TryParse(fov, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, percent) OrElse percent < lowest OrElse percent > 100 Then
+                Throw New ArgumentException("--fov takes " & lowest & " to 100 (percent; down to " & LauncherSettings.MinimumHelmetFieldOfView & " with --helmet-view).")
+            End If
+            result.FieldOfView = percent
+        End If
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then
             Dim value As Integer

@@ -137,7 +137,7 @@ Public Module VrRuntime
 
     Public Async Function ProbeAsync(context As InstallContext, settings As LauncherSettings, Optional cancellation As CancellationToken = Nothing) As Task(Of String)
         Dim headset = Await ReadHeadsetAsync(context, settings, cancellation)
-        Return headset.Summary(settings.VrRenderScale) & Environment.NewLine & "No game or VR session was started."
+        Return headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()) & Environment.NewLine & "No game or VR session was started."
     End Function
 
     Public Async Function ReadHeadsetAsync(context As InstallContext, settings As LauncherSettings, Optional cancellation As CancellationToken = Nothing, Optional selectedRuntime As RuntimeInfo = Nothing, Optional layers As IReadOnlyList(Of VrLayerBypass) = Nothing) As Task(Of HeadsetResolution)

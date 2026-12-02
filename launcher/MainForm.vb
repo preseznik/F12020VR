@@ -18,6 +18,9 @@ Public Class MainForm
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly skipVideos As New CheckBox With {.Name = "SkipIntroVideos", .Text = "Skip the intro logos and transition videos", .AutoSize = True}
     Private ReadOnly lighterReflections As New CheckBox With {.Name = "LighterReflections", .Text = "Lighter mirrors and car reflections", .AutoSize = True}
+    ' Graphics > Resolution: the 3D field of view kept (DIRT3VR's slider) and helmet view, which crops only the top and bottom.
+    Private fieldOfView As ValueSlider
+    Private ReadOnly helmetView As New CheckBox With {.Name = "VrHelmetView", .Text = "Helmet view: crop only the top and bottom", .AutoSize = True}
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
@@ -177,7 +180,8 @@ Public Class MainForm
 
     ' A tab page with its own scrolling stack of sections.
     Private Shared Function AddTabPage(owner As TabControl, title As String) As VerticalStack
-        Dim page As New TabPage(title) With {.Name = title.Replace(" ", "") & "Page", .UseVisualStyleBackColor = False, .Padding = New Padding(12), .AutoScroll = True}
+        ' A tab's text shows "&" as written (the native tab control would take it for a shortcut key).
+        Dim page As New TabPage(title.Replace("&", "&&")) With {.Name = title.Replace(" ", "") & "Page", .UseVisualStyleBackColor = False, .Padding = New Padding(12), .AutoScroll = True}
         Dim body = LauncherLayout.Stack()
         page.Controls.Add(body) : owner.TabPages.Add(page)
         Return body
@@ -195,6 +199,20 @@ Public Class MainForm
         LauncherLayout.Field(section, "3D render scale", scaleChoice)
         section.Controls.Add(New Label With {.Name = "VrRenderScaleNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
             .Text = "In 3D, F1 2020 renders at the headset's per-eye resolution times this scale (Check runtime and headset shows it). Lower it for a higher frame rate."})
+        fieldOfView = New ValueSlider("VrFieldOfView", LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100,
+                                      Math.Clamp(settings.VrFieldOfView, LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100), " %")
+        LauncherLayout.Field(section, "3D field of view", fieldOfView)
+        helmetView.Checked = settings.VrHelmetView
+        helmetView.Enabled = settings.VrHelmetView OrElse fieldOfView.Value < 100
+        section.Controls.Add(helmetView)
+        section.Controls.Add(New Label With {.Name = "VrFieldOfViewNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "Below 100 % the edges of each eye's view are cut off and F1 2020 renders that many fewer pixels, without stretching the picture, for a higher frame rate. Helmet view cuts only the top and bottom, like looking out of a helmet, and goes down to 50 %; without it the field of view stops at 70 %."})
+        AddHandler fieldOfView.ValueChanged, Sub() helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
+        ' Helmet view goes down to 50 %; unticking it moves a lower value back up to 70 %.
+        AddHandler helmetView.CheckedChanged, Sub()
+                                                  fieldOfView.Minimum = LauncherSettings.MinimumFieldOfView(helmetView.Checked)
+                                                  helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
+                                              End Sub
         For Each item In LauncherSettings.VrWindowSizes
             windowChoice.Items.Add(item.Width & " × " & item.Height)
         Next
@@ -284,6 +302,7 @@ Public Class MainForm
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value
         settings.SeatUpMm = seatUp.Value * 5 : settings.SeatForwardMm = seatForward.Value * 5 : settings.SeatRightMm = seatRight.Value * 5
         If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
+        settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
         settings.DiagnosticLogging = diagnostics.Checked
         settings.Validate()
     End Sub
