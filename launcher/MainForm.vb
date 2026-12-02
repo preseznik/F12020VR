@@ -246,7 +246,7 @@ Public Class MainForm
         seatRight = New ValueSlider("SeatRight", -limit, limit, Math.Clamp(settings.SeatRightMm \ 5, -limit, limit), " cm", 2D)
         LauncherLayout.Field(section, "Sideways", seatRight)
         section.Controls.Add(New Label With {.Name = "SeatNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Moves your head in the car from where the headset was recentered. In 3D, Tab opens the seat and HUD menu: arrows move the seat (Shift + Left/Right sideways), H switches to the HUD, Enter saves."})
+            .Text = "Moves your head in the car from where the headset was recentered. In 3D, Tab or the left-stick click opens the seat and HUD menu: arrows or the D-pad move the seat (with Shift or X held: sideways), H or Y goes to the next page, Enter or A saves. Wheel buttons can be bound on the menu's Wheel page."})
     End Sub
 
     ' The in-game menu's saved seat and HUD (seat.txt, hud.txt) into these settings and the controls showing them.

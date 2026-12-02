@@ -96,6 +96,7 @@ struct ScreenState {
     LARGE_INTEGER menuLast{};
     double menuSeconds{};
     unsigned menuCaptures{};
+    bool padHints{}; // the panel shows the Xbox controller's buttons: the last input came from one
     std::filesystem::path dataFolder; // the launcher's data folder: seat.txt and hud.txt
     unsigned drivingFrames{};
     // Diagnostics: game frame times and waits, summarised every 5 s.
@@ -190,10 +191,22 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         char text[64]{};
         const DWORD length=GetEnvironmentVariableA("F12020VR_SEAT",text,sizeof(text));
         if(length && (length>=sizeof(text) || !vrmenu::Seat::Parse(std::string_view(text,length),seat))) RuntimeLog("XR seat offset rejected; using none");
-        state.menu=vrmenu::Menu(seat,state.hud);
         if(!state.folder.empty()) state.dataFolder=std::filesystem::path(state.folder).parent_path().parent_path();
         // A lab script's saves stay in the session's log folder: they never reach the player's launcher settings.
         if(GetEnvironmentVariableW(L"F12020VR_RESEARCH_MENU_KEYS",nullptr,0)) state.dataFolder=state.folder;
+        // The wheel buttons bound on the menu's Wheel page (wheel.txt, the game's own: the launcher does not edit it).
+        vrmenu::WheelBindings wheel{};
+        if(!state.dataFolder.empty()) {
+            std::ifstream input(state.dataFolder/L"wheel.txt",std::ios::binary);
+            std::string text(4096,'\0');
+            input.read(text.data(),std::streamsize(text.size()));
+            text.resize(size_t(std::max<std::streamsize>(input.gcount(),0)));
+            wheel=vrmenu::ParseBindings(text);
+        }
+        state.menu=vrmenu::Menu(seat,state.hud,wheel);
+        unsigned bound{};
+        for(const auto& binding:wheel) bound+=binding.Bound() ? 1u : 0u;
+        if(auto log=logger.load()) log("XR menu wheel bindings=%u",bound);
         if(auto log=logger.load()) log("XR seat offset right=%d up=%d forward=%d mm",seat.right,seat.up,seat.forward);
     }
     state.stereo=cockpit::Requested();
@@ -364,7 +377,8 @@ void SaveMenu(ScreenState& state) {
         }
         return MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
     };
-    try { saved=saved && write(L"seat.txt",seat.Format()) && write(L"hud.txt",hud.Format()); } catch(...) { saved=false; }
+    try { saved=saved && write(L"seat.txt",seat.Format()) && write(L"hud.txt",hud.Format()) && write(L"wheel.txt",vrmenu::FormatBindings(state.menu.Wheel())); }
+    catch(...) { saved=false; }
     if(log) log("XR menu saved=%u seat=%s hud=%s",unsigned(saved),seat.Format().c_str(),hud.Format().c_str());
 }
 
@@ -379,11 +393,17 @@ bool MenuFrame(ScreenState& state) {
     // Without the window's subclass its keys would reach the game too: no menu then.
     if(!menuinput::Attached()) return true;
     const auto version=state.menu.Version();
-    state.menu.Update(menuinput::Poll(state.window,state.menuSeconds),seconds);
+    // Wheel presses bind only if the menu was already listening: the press that started listening does not bind.
+    const bool listening=state.menu.Listening();
+    const auto input=menuinput::Poll(state.window,state.menuSeconds,state.menu.Wheel(),listening);
+    state.menu.Update(input.held,seconds);
+    if(listening) for(const auto& [device,button]:input.wheelPresses) state.menu.WheelPressed(device,button);
+    if(input.pad) state.padHints=true;
+    else if(input.keyboard) state.padHints=false;
     if(state.menu.Version()!=version && state.diagnostics)
         if(auto log=logger.load()) {
             const auto& seat=state.menu.CurrentSeat();
-            log("XR menu open=%u page=%s seat=%s hud=%s",unsigned(state.menu.IsOpen()),state.menu.CurrentPage()==vrmenu::PageKind::Seat ? "seat" : "hud",
+            log("XR menu open=%u page=%s seat=%s hud=%s",unsigned(state.menu.IsOpen()),state.menu.CurrentPage()==vrmenu::PageKind::Seat ? "seat" : state.menu.CurrentPage()==vrmenu::PageKind::Hud ? "hud" : "wheel",
                 seat.Format().c_str(),state.menu.CurrentHud().Format().c_str());
         }
     menuinput::Withhold(true,state.menu.IsOpen());
@@ -398,7 +418,20 @@ bool MenuFrame(ScreenState& state) {
         if(auto log=logger.load()) log("XR menu opened");
     }
     bool changed{};
-    const uint8_t* pixels=state.panelImage.Render(state.menu,changed);
+    MenuPanelStyle style;
+    style.pad=state.padHints;
+    for(unsigned i=0;i<vrmenu::BindableCount;++i) {
+        const auto& binding=state.menu.Wheel()[i];
+        if(!binding.Bound()) continue;
+        // "<wheel> button 5" (buttons counted from one, as Windows shows them).
+        const auto name=menuinput::WheelName(binding.device);
+        const std::string text=(name.empty() ? std::string("Wheel") : name.substr(0,22))+" button "+std::to_string(binding.button+1);
+        const int length=MultiByteToWideChar(CP_UTF8,0,text.data(),int(text.size()),nullptr,0);
+        std::wstring wide(size_t(std::max(length,0)),L' ');
+        if(length>0) MultiByteToWideChar(CP_UTF8,0,text.data(),int(text.size()),wide.data(),length);
+        style.wheel[i]=wide;
+    }
+    const uint8_t* pixels=state.panelImage.Render(state.menu,style,changed);
     // Lab captures: each new picture of the panel (xr-sim cannot capture D3D12 layers).
     if(pixels && changed && state.captureRequested && !state.folder.empty() && state.menuCaptures<MaxCaptures) {
         ++state.menuCaptures;
@@ -623,7 +656,9 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             if(SUCCEEDED(chain->GetDesc(&chainDesc)) && chainDesc.OutputWindow) {
                 state.window=chainDesc.OutputWindow;
                 const bool attached=menuinput::Attach(state.window);
-                log("XR menu keys attached=%u (Tab opens the seat and HUD menu in 3D)",unsigned(attached));
+                const auto devices=menuinput::Seen();
+                log("XR menu keys attached=%u xinput_hooked=%u wheels=%u (Tab or the left-stick click opens the seat and HUD menu in 3D)",
+                    unsigned(attached),unsigned(devices.xinputHooked),devices.wheels);
             }
         }
         if(screen::RecenterPressed(state.settings.recenterKey,state.recenter)) {

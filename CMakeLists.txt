@@ -63,7 +63,7 @@ target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
 target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 # GDI+ draws only the seat and HUD menu's panel; it loads when the panel is first drawn.
-target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt openxr_loader dxguid.lib gdiplus.lib delayimp.lib)
+target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt openxr_loader dxguid.lib dinput8.lib gdiplus.lib delayimp.lib)
 target_link_options(f12020vr_dxgi PRIVATE /DELAYLOAD:gdiplus.dll)
 set_target_properties(f12020vr_dxgi PROPERTIES OUTPUT_NAME dxgi RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/dx12" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12")

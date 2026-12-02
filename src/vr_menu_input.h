@@ -1,19 +1,43 @@
 #pragma once
 #include "vr_menu.h"
 #include <windows.h>
+#include <string>
+#include <utility>
+#include <vector>
 
-// The seat and HUD menu's keyboard (vr_menu.h). F1 2020 reads the keyboard through Raw Input (RegisterRawInputDevices,
-// GetRawInputData) and window messages; it imports no GetAsyncKeyState. The game window is subclassed: while 3D shows,
-// the open key never reaches the game, and while the panel is open none of its keys do (WM_INPUT keyboard events go to
-// DefWindowProc, which frees them, instead of the game; WM_KEYDOWN / WM_KEYUP / WM_CHAR are dropped).
+// The seat and HUD menu's input (vr_menu.h): the keyboard, Xbox controllers and wheels, read inside the game.
+// - Keyboard: F1 2020 reads it through Raw Input (RegisterRawInputDevices, GetRawInputData) and window messages; it
+//   imports no GetAsyncKeyState. The game window is subclassed: while 3D shows the open key never reaches the game, and
+//   while the panel is open none of its keys do (WM_INPUT keyboard events go to DefWindowProc, which frees them;
+//   WM_KEYDOWN / WM_KEYUP / WM_CHAR are dropped). Read with GetAsyncKeyState while the game window has the focus.
+// - Xbox controller: read through the original XInputGetState (xinput1_4.dll, which the game imports by ordinal). The
+//   game's calls are hooked: while 3D shows it never sees the open button (left-stick click), and while the panel is
+//   open, and after it closes until every button is released, it sees an idle pad. D-pad: directions, X: modifier,
+//   A: save, B: cancel, Y: page, View: reset, right-stick click: follow, LB / RB: closer / further, LT / RT: smaller /
+//   larger.
+// - Wheels: our own non-exclusive, background DirectInput devices (the game keeps its own). A hat works as the
+//   directions; buttons do what the Wheel page bound them to. Wheel buttons always reach the game too.
 namespace f12020vr::menuinput {
 // Once, with the game's window (the swapchain's output window). False when it cannot be subclassed: the menu then
-// stays closed, so its keys would never reach both the menu and the game.
+// stays closed, so its keys would never reach both the menu and the game. Controllers start here too.
 bool Attach(HWND window) noexcept;
 bool Attached() noexcept;
-// What withholding applies from now on: the open key (3D shows) and the panel's keys (the panel is open).
-void Withhold(bool openKey,bool panelKeys) noexcept;
-// The actions held now: the keyboard while the game window has the focus, or the lab's script
+// What withholding applies from now on: the open key and button (3D shows) and the panel's keys and the pad (open).
+void Withhold(bool open,bool panel) noexcept;
+// One frame of input.
+struct Frame {
+    vrmenu::Held held{};
+    bool pad{}; // an Xbox controller worked the menu this frame
+    bool keyboard{}; // so did the keyboard
+    std::vector<std::pair<std::string,int>> wheelPresses; // wheel buttons that went down: device, button
+};
+// The actions held now: the keyboard (while the game window has the focus), Xbox controllers, wheels (their hats and
+// the buttons bound to actions; none while listening for a binding), and the lab's script
 // (F12020VR_RESEARCH_MENU_KEYS="3.0:TAB,3.5:UP,4:SHIFT+LEFT,...", key taps at seconds of 3D, comma or space separated).
-vrmenu::Held Poll(HWND window,double seconds) noexcept;
+Frame Poll(HWND window,double seconds,const vrmenu::WheelBindings& bindings,bool listening) noexcept;
+// A wheel's product name for the Wheel page ("" when it is not connected).
+std::string WheelName(const std::string& device) noexcept;
+// Diagnostics.
+struct Devices { unsigned pads{},wheels{}; bool xinputHooked{}; };
+Devices Seen() noexcept;
 }

@@ -32,7 +32,7 @@ void Hint(Graphics& g,const Font& font,const Brush& key,const Brush& text,float 
 MenuPanelImage::MenuPanelImage()=default;
 MenuPanelImage::~MenuPanelImage()=default;
 
-const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,bool& changed) noexcept {
+const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,const MenuPanelStyle& style,bool& changed) noexcept {
     changed=false;
     try {
         if(!gdi_) {
@@ -43,7 +43,7 @@ const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,bool& changed) no
             gdi_=std::move(gdi);
             pixels_.assign(size_t(Width)*Height*4,0);
         }
-        if(drawn_==menu.Version()) return pixels_.data();
+        if(drawn_==menu.Version() && drawnStyle_==style) return pixels_.data();
         auto& bitmap=*gdi_->bitmap;
         {
             Graphics g(&bitmap);
@@ -65,23 +65,29 @@ const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,bool& changed) no
                  value(&family,36,FontStyleBold,UnitPixel),hintFont(&family,27,FontStyleRegular,UnitPixel);
             SolidBrush bright(Color(255,240,242,245)),dim(Color(255,160,166,176)),accent(Color(255,225,6,0)),keys(Color(255,255,206,84));
 
-            const bool seatPage=menu.CurrentPage()==vrmenu::PageKind::Seat;
+            const auto page=menu.CurrentPage();
+            const bool pad=style.pad;
             g.DrawString(L"F12020VR",-1,&title,PointF(56,40),&bright);
-            // The two pages as tabs; the open one underlined.
-            g.DrawString(L"SEAT",-1,&tab,PointF(64,128),seatPage ? &bright : &dim);
-            g.DrawString(L"HUD",-1,&tab,PointF(220,128),seatPage ? &dim : &bright);
-            g.FillRectangle(&accent,seatPage ? 64.f : 220.f,176.f,seatPage ? 110.f : 86.f,6.f);
+            // The three pages as tabs; the open one underlined.
+            const struct { const wchar_t* name; float x,width; vrmenu::PageKind kind; } tabs[]={
+                {L"SEAT",64,110,vrmenu::PageKind::Seat},{L"HUD",220,86,vrmenu::PageKind::Hud},{L"WHEEL",350,140,vrmenu::PageKind::Wheel}};
+            for(const auto& t:tabs) {
+                g.DrawString(t.name,-1,&tab,PointF(t.x,128),page==t.kind ? &bright : &dim);
+                if(page==t.kind) g.FillRectangle(&accent,t.x,176.f,t.width,6.f);
+            }
 
             float y=230;
-            if(seatPage) {
+            const wchar_t* arrowsUpDown=pad ? L"D-pad \u2191 \u2193" : L"\u2191 \u2193";
+            const wchar_t* arrowsSide=pad ? L"D-pad \u2190 \u2192" : L"\u2190 \u2192";
+            if(page==vrmenu::PageKind::Seat) {
                 const auto& seat=menu.CurrentSeat();
                 Row(g,label,value,dim,bright,y,L"Up / down",Centimetres(seat.up)); y+=60;
                 Row(g,label,value,dim,bright,y,L"Forward / back",Centimetres(seat.forward)); y+=60;
                 Row(g,label,value,dim,bright,y,L"Right / left",Centimetres(seat.right)); y+=100;
-                Hint(g,hintFont,keys,dim,y,L"\u2191 \u2193",L"up / down"); y+=46;
-                Hint(g,hintFont,keys,dim,y,L"\u2190 \u2192",menu.SidewaysHeld() ? L"left / right" : L"back / forward"); y+=46;
-                Hint(g,hintFont,keys,dim,y,L"Shift + \u2190 \u2192",L"left / right"); y+=46;
-            } else {
+                Hint(g,hintFont,keys,dim,y,arrowsUpDown,L"up / down"); y+=46;
+                Hint(g,hintFont,keys,dim,y,arrowsSide,menu.SidewaysHeld() ? L"left / right" : L"back / forward"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"X + D-pad \u2190 \u2192" : L"Shift + \u2190 \u2192",L"left / right"); y+=46;
+            } else if(page==vrmenu::PageKind::Hud) {
                 const auto& hud=menu.CurrentHud();
                 wchar_t distance[32]{},size[32]{};
                 swprintf_s(distance,L"%.2f m",double(hud.distance)); swprintf_s(size,L"%d %%",hud.size);
@@ -90,15 +96,39 @@ const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,bool& changed) no
                 Row(g,label,value,dim,bright,y,L"Right / left",Centimetres(hud.right*10)); y+=60;
                 Row(g,label,value,dim,bright,y,L"Up / down",Centimetres(hud.up*10)); y+=60;
                 Row(g,label,value,dim,bright,y,L"Follows the view",hud.follow ? L"yes" : L"no"); y+=100;
-                Hint(g,hintFont,keys,dim,y,L"\u2191 \u2193 \u2190 \u2192",L"move"); y+=46;
-                Hint(g,hintFont,keys,dim,y,L"Page Up / Down",L"closer / further"); y+=46;
-                Hint(g,hintFont,keys,dim,y,L"\u2212 / +",L"smaller / larger"); y+=46;
-                Hint(g,hintFont,keys,dim,y,L"F",L"follow the view"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"D-pad" : L"\u2191 \u2193 \u2190 \u2192",L"move"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"LB / RB" : L"Page Up / Down",L"closer / further"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"LT / RT" : L"\u2212 / +",L"smaller / larger"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"RS click" : L"F",L"follow the view"); y+=46;
+            } else {
+                // The actions a wheel button can work, with what each is bound to; the selected one framed.
+                static const wchar_t* names[vrmenu::BindableCount]={L"Open / save",L"Up",L"Down",L"Left",L"Right",L"Modifier",L"Next page",
+                                                                     L"Save",L"Cancel",L"Reset",L"Follow view"};
+                Font row(&family,28,FontStyleRegular,UnitPixel),rowValue(&family,28,FontStyleBold,UnitPixel);
+                SolidBrush selectedBack(Color(255,52,56,66));
+                for(unsigned i=0;i<vrmenu::BindableCount;++i) {
+                    const float top=y+float(i)*40;
+                    if(i==menu.Selected()) g.FillRectangle(&selectedBack,48.f,top-4,672.f,38.f);
+                    g.DrawString(names[i],-1,&row,PointF(64,top),i==menu.Selected() ? &bright : &dim);
+                    const auto& text=style.wheel[i];
+                    const bool waiting=i==menu.Selected() && menu.Listening();
+                    g.DrawString(waiting ? L"press a wheel button\u2026" : text.empty() ? L"\u2013" : text.c_str(),-1,&rowValue,PointF(330,top),waiting ? &keys : &bright);
+                }
+                y+=float(vrmenu::BindableCount)*40+30;
+                Hint(g,hintFont,keys,dim,y,arrowsUpDown,L"choose"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"A" : L"Enter",menu.Listening() ? L"\u2026 then press the wheel button" : L"bind a wheel button"); y+=46;
             }
-            Hint(g,hintFont,keys,dim,y,L"Backspace",L"reset this page"); y+=46;
-            Hint(g,hintFont,keys,dim,y,L"H",seatPage ? L"HUD page" : L"seat page"); y+=46;
-            Hint(g,hintFont,keys,dim,y,L"Tab / Enter",L"save and close"); y+=46;
-            Hint(g,hintFont,keys,dim,y,L"Esc",L"close without saving");
+            if(page==vrmenu::PageKind::Wheel) {
+                Hint(g,hintFont,keys,dim,y,pad ? L"View" : L"Backspace",L"clear the binding"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"Y" : L"H",L"next page"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"LS click" : L"Tab",L"save and close"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"B" : L"Esc",menu.Listening() ? L"stop waiting" : L"close without saving");
+            } else {
+                Hint(g,hintFont,keys,dim,y,pad ? L"View" : L"Backspace",L"reset this page"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"Y" : L"H",L"next page"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"A / LS click" : L"Tab / Enter",L"save and close"); y+=46;
+                Hint(g,hintFont,keys,dim,y,pad ? L"B" : L"Esc",L"close without saving");
+            }
         }
         BitmapData data{};
         Rect all(0,0,INT(Width),INT(Height));
@@ -106,7 +136,7 @@ const uint8_t* MenuPanelImage::Render(const vrmenu::Menu& menu,bool& changed) no
         for(unsigned row=0;row<Height;++row)
             std::memcpy(pixels_.data()+size_t(row)*Width*4,static_cast<const uint8_t*>(data.Scan0)+ptrdiff_t(row)*data.Stride,size_t(Width)*4);
         bitmap.UnlockBits(&data);
-        drawn_=menu.Version(); changed=true;
+        drawn_=menu.Version(); drawnStyle_=style; changed=true;
         return pixels_.data();
     } catch(...) { return nullptr; }
 }
