@@ -34,6 +34,8 @@ bool TakeUsed(uint64_t& id,unsigned& eye) noexcept;
 // Whether the main view showed a 3D scene (the driving view) since the last call, with or without a request.
 // Intro videos, menus and loading screens never count: they stay on the virtual screen.
 bool TakeSeen() noexcept;
+// Diagnostics only: whether a video plays (videoplayback::Playing), for the camera activity log.
+void SetVideoQuery(bool (*playing)() noexcept) noexcept;
 // The back buffer's aspect (width / height), for recognising the main view.
 void SetSceneAspect(float aspect) noexcept;
 }

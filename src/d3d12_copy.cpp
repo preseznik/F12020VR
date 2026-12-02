@@ -25,6 +25,17 @@ unsigned FormatFamily(DXGI_FORMAT format) noexcept {
     }
 }
 
+Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D3D12_RESOURCE_DESC& back) {
+    Microsoft::WRL::ComPtr<ID3D12Resource> mirror;
+    if(!device || back.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || !FormatFamily(back.Format)) return mirror;
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width=back.Width; desc.Height=back.Height; desc.DepthOrArraySize=1; desc.MipLevels=1;
+    desc.Format=back.Format; desc.SampleDesc.Count=1;
+    if(FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&mirror)))) mirror.Reset();
+    return mirror;
+}
+
 bool D3D12Readback::Prepare(ID3D12Device* device,ID3D12Resource* image,UINT copyWidth,UINT copyHeight) {
     if(buffer && width==copyWidth && height==copyHeight) return true;
     *this={};
@@ -70,8 +81,9 @@ bool D3D12QueueCopy::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue) 
     return true;
 }
 
-bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback) {
-    if(!queue_ || !back || !image || !width || !height) return false;
+bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback,
+                          ID3D12Resource* mirror,MirrorCopy mirrorCopy) {
+    if(!queue_ || !back || !image || !width || !height || (mirrorCopy!=MirrorCopy::None && !mirror)) return false;
     if(readback && (!readback->buffer || readback->width!=width || readback->height!=height)) return false;
     slot_=(slot_+1)%Slots;
     if(!Wait(pending_[slot_])) return false;
@@ -92,6 +104,23 @@ bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,
         destination.pResource=readback->buffer.Get(); destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         destination.PlacedFootprint=readback->footprint;
         list_->CopyTextureRegion(&destination,0,0,0,&target,&box);
+    }
+    if(mirrorCopy==MirrorCopy::Save) {
+        const auto toCopy=Transition(mirror,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+        list_->ResourceBarrier(1,&toCopy);
+        const auto saved=Subresource(mirror);
+        list_->CopyTextureRegion(&saved,0,0,0,&source,&box);
+        const auto rest=Transition(mirror,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
+        list_->ResourceBarrier(1,&rest);
+    } else if(mirrorCopy==MirrorCopy::Restore) {
+        const D3D12_RESOURCE_BARRIER toCopy[]={Transition(back,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COPY_DEST),
+                                               Transition(mirror,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE)};
+        list_->ResourceBarrier(2,toCopy);
+        const auto saved=Subresource(mirror);
+        list_->CopyTextureRegion(&source,0,0,0,&saved,&box);
+        const D3D12_RESOURCE_BARRIER rest[]={Transition(back,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                             Transition(mirror,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON)};
+        list_->ResourceBarrier(2,rest);
     }
     const D3D12_RESOURCE_BARRIER after[]={Transition(back,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT),
                                           Transition(image,imageState,D3D12_RESOURCE_STATE_RENDER_TARGET)};

@@ -132,6 +132,8 @@ Public Class VrSessionOptions
     ' Lab runs: the headset's screen image is read back a few times and saved as BMPs in the session's log folder
     ' (F12020VR_LAB_CAPTURE); xr-sim cannot capture D3D12 images itself.
     Public Property LabCapture As Boolean
+    ' Lab runs: the game pauses when it loses focus, as without F12020VR (a background lab race then opens the pause menu).
+    Public Property NoBackgroundPlay As Boolean
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
     Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
     Public Property BenchmarkCamera As String = ""
@@ -264,7 +266,7 @@ Public Class VrSession
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
             ' The game keeps running without focus: the headset software, alt+tab or a lab run in the background.
-            start.Environment("F12020VR_BACKGROUND_PLAY") = "1"
+            If Not options.NoBackgroundPlay Then start.Environment("F12020VR_BACKGROUND_PLAY") = "1"
             If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
             If options.LabCapture Then start.Environment("F12020VR_LAB_CAPTURE") = "1"
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")

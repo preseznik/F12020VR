@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -53,33 +54,99 @@ std::atomic<float> sceneAspect{};
 std::atomic<uintptr_t> mainHandler{};
 std::atomic<unsigned> reports{};
 
+bool surveyOn{}; // diagnostics (F12020VR_DIAGNOSTICS=1): the camera survey and still periods
+bool (*videoPlaying)() noexcept{}; // diagnostics: the video observer's state, when the proxy has one
+
 // The scenes the headset shows in 3D. Everything else (intro videos, menus, loading screens) stays on the virtual
 // screen; further scenes are added one by one (ProJict 0e7d894a). The main view's camera runs all the time, so the
 // scene is told by the camera itself (docs/research/dx12-camera.md, survey of 2026-12-02):
 // - intro videos: far 15 km but the camera at the world origin (no scene placed);
 // - the menu scene: far 256 m or 1 km;
 // - the loading screen: far 15 km with a 4.7 degree lens;
-// - driving: far 15 km, a lens of about 50 degrees, the camera on the track.
+// - driving: far 15 km, a lens of about 50 degrees, the camera on the track;
+// - the pause menu: the game stops, so the driving camera freezes (its matrix stays bit for bit the same) and the
+//   car's reflection camera (a 90 degree square lens, near 0.001, far 200, ~2,900 commands a second while driving)
+//   stops, while the main view and the mirrors keep rendering. A still camera alone is not a pause: before the
+//   start the camera stands still too, with the reflection camera running in a real race (lab of 2026-12-02).
 // The latest lens and place of the main view's camera (job threads).
 std::atomic<float> mainFar{},mainWidth{},mainX{},mainY{},mainZ{};
+// When the main camera's matrix last changed (GetTickCount64), and the matrix itself.
+constexpr ULONGLONG FrozenMs=400,ReflectionStoppedMs=300;
+std::atomic<ULONGLONG> mainMoved{},reflectionSeen{};
+std::array<float,16> mainWorld{};
+std::mutex mainWorldMutex;
+std::atomic<unsigned> stillReports{};
+
+// The game is paused: the main camera stands still and the reflection camera, which was running, has stopped. Without
+// a reflection camera (reflections off) a pause can't be told from a still car, so it stays 3D.
+bool Paused() noexcept {
+    const auto now=GetTickCount64(),moved=mainMoved.load(std::memory_order_relaxed),reflection=reflectionSeen.load(std::memory_order_relaxed);
+    return moved && now-moved>=FrozenMs && reflection && now-reflection>=ReflectionStoppedMs;
+}
 
 bool DrivingView() noexcept {
     const float farPlane=mainFar.load(std::memory_order_relaxed),width=mainWidth.load(std::memory_order_relaxed);
     const float x=mainX.load(std::memory_order_relaxed),y=mainY.load(std::memory_order_relaxed),z=mainZ.load(std::memory_order_relaxed);
     // width = 2 tan(fov / 2): 0.3 is 17 degrees, 4 is 127 degrees.
-    return farPlane>=5000.f && width>=.3f && width<=4.f && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && x*x+y*y+z*z>=1.f;
+    return farPlane>=5000.f && width>=.3f && width<=4.f && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && x*x+y*y+z*z>=1.f &&
+           mainMoved.load(std::memory_order_relaxed) && !Paused();
+}
+
+// Any other camera's lens: the car's reflection camera marks the game running (see Paused).
+void OtherCamera(int type,const float* payload) noexcept {
+    if(type!=SetCamera && type!=SetProjection) return;
+    const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
+    if(std::fabs(p[eyecamera::Width]-2.f)<.01f && std::fabs(p[eyecamera::Height]-2.f)<.01f && p[0x30/4]<=1000.f && p[0x2c/4]<.01f)
+        reflectionSeen.store(GetTickCount64(),std::memory_order_relaxed);
+}
+
+// A world command of the main view: records when the camera last moved, and (diagnostics) each still period of at
+// least FrozenMs with its length, to check that driving never freezes the camera that long.
+void MainWorld(const float* world) noexcept {
+    const auto now=GetTickCount64();
+    bool changed{};
+    {
+        std::lock_guard lock(mainWorldMutex);
+        changed=std::memcmp(mainWorld.data(),world,sizeof(float)*16)!=0;
+        if(changed) std::memcpy(mainWorld.data(),world,sizeof(float)*16);
+    }
+    const auto previous=mainMoved.load(std::memory_order_relaxed);
+    if(!changed) return;
+    mainMoved.store(now,std::memory_order_relaxed);
+    if(surveyOn && logger && previous && now-previous>=FrozenMs && stillReports.fetch_add(1)<64)
+        logger("XR main camera was still for %llu ms (pause menu or a frozen game) at pos=(%.1f,%.1f,%.1f)",
+               static_cast<unsigned long long>(now-previous),world[12],world[13],world[14]);
 }
 
 // Diagnostics (F12020VR_DIAGNOSTICS=1): every perspective camera's projection and position, logged when it first
 // appears and whenever its lens or its place changes, to tell the race view from intros and menus (bounded).
-struct SurveyEntry { uintptr_t handler; float width,height,nearPlane,farPlane,x,y,z; unsigned commands,lines; };
+struct SurveyEntry { uintptr_t handler; float width,height,nearPlane,farPlane,x,y,z; unsigned commands,lines,windowStart; };
 std::mutex surveyMutex;
 std::array<SurveyEntry,32> survey{};
 unsigned surveyUsed{},surveyLines{};
-bool surveyOn{};
 constexpr unsigned SurveyLines=400;
 
 bool Changed(float a,float b,float tolerance) noexcept { return std::fabs(a-b)>tolerance*std::max(1.f,std::fabs(a)); }
+
+// Every 2 s (diagnostics): the commands each camera got and how long the main camera has been still.
+ULONGLONG activityStart{};
+unsigned activityLines{};
+void Activity() {
+    const auto now=GetTickCount64();
+    if(!activityStart) { activityStart=now; return; }
+    if(now-activityStart<2000 || activityLines>=200) return;
+    char text[512]{}; size_t length{};
+    for(unsigned i=0;i<surveyUsed && length<sizeof(text)-40;++i) {
+        auto& entry=survey[i];
+        const auto count=entry.commands-entry.windowStart;
+        entry.windowStart=entry.commands;
+        if(count) length+=std::snprintf(text+length,sizeof(text)-length," %llx:%u",static_cast<unsigned long long>(entry.handler&0xfff),count);
+    }
+    const auto moved=mainMoved.load(std::memory_order_relaxed);
+    ++activityLines; activityStart=now;
+    logger("XR camera activity main_still_ms=%llu driving=%u paused=%u video=%u handlers%s",static_cast<unsigned long long>(moved ? now-moved : 0),
+           unsigned(DrivingView()),unsigned(Paused()),unsigned(videoPlaying && videoPlaying()),text);
+}
 
 void Survey(uintptr_t handler,int type,const float* payload) noexcept {
     if(!surveyOn || !logger) return;
@@ -93,9 +160,10 @@ void Survey(uintptr_t handler,int type,const float* payload) noexcept {
         for(unsigned i=0;i<surveyUsed;++i) if(survey[i].handler==handler) { entry=&survey[i]; break; }
         if(!entry) {
             if(!p || surveyUsed>=survey.size()) return; // a handler joins with its first projection
-            entry=&survey[surveyUsed++]; *entry={handler,0,0,0,0,0,0,0,0,0};
+            entry=&survey[surveyUsed++]; *entry={handler,0,0,0,0,0,0,0,0,0,0};
         }
         ++entry->commands;
+        Activity();
         bool report=entry->commands==1;
         if(p) {
             report|=Changed(entry->width,p[eyecamera::Width],.01f) || Changed(entry->height,p[eyecamera::Height],.01f) ||
@@ -153,7 +221,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         const int type=*command;
         if(type!=SetWorld && type!=SetProjection && type!=SetCamera) return;
         Survey(handler,type,payload);
-        if(!MainView(handler,type,payload)) return;
+        if(!MainView(handler,type,payload)) { OtherCamera(type,payload); return; }
         // The game's own values, before an eye replaces them.
         if(type==SetCamera || type==SetProjection) {
             const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
@@ -162,6 +230,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         if(type==SetCamera || type==SetWorld) {
             const float* w=type==SetCamera ? payload+profile->cameraWorld : payload;
             mainX.store(w[12],std::memory_order_relaxed); mainY.store(w[13],std::memory_order_relaxed); mainZ.store(w[14],std::memory_order_relaxed);
+            MainWorld(w);
         }
         if(!DrivingView()) return; // not a 3D scene: no eye, and the Present thread shows the virtual screen
         seen.store(true,std::memory_order_release);
@@ -226,6 +295,8 @@ bool TakeUsed(uint64_t& id,unsigned& eye) noexcept {
 }
 
 bool TakeSeen() noexcept { return seen.exchange(false,std::memory_order_acq_rel); }
+
+void SetVideoQuery(bool (*playing)() noexcept) noexcept { videoPlaying=playing; }
 
 void SetSceneAspect(float aspect) noexcept { if(std::isfinite(aspect) && aspect>0.f) sceneAspect.store(aspect); }
 }

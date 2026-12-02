@@ -7,6 +7,7 @@
 // that eye's image (both images have the back buffer's size); menus and loading screens use the virtual screen.
 #include "screen_vr12.h"
 #include "cockpit_vr.h"
+#include "video_playback.h"
 #include "d3d12_copy.h"
 #include "screen_settings.h"
 #include "screenshot.h"
@@ -51,6 +52,8 @@ struct ScreenState {
     unsigned expectEye{};
     uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
     bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
+    // The monitor shows the left eye only: its frame is kept here and put back into the right eye's back buffer.
+    ComPtr<ID3D12Resource> mirror;
     unsigned drivingFrames{};
     unsigned captures{},waits{},restarts{};
     UINT imageWidth{},imageHeight{};
@@ -76,6 +79,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     } catch(...) { }
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
+    state.mirror.Reset();
     state.capture={}; state.captureRight={}; state.pairCapture=false;
     state.xr.Shutdown(); state.device.Reset(); state.queue.Reset();
 }
@@ -165,7 +169,8 @@ void PublishEye(ScreenState& state,unsigned eye) {
 // caller shows it on the virtual screen.
 bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT height) {
     uint64_t id{}; unsigned eye{};
-    const bool seen=cockpit::TakeSeen();
+    // A Bink video (intros, the swipe before a session) is never 3D, whatever scene runs behind it.
+    const bool seen=cockpit::TakeSeen() && !videoplayback::Playing();
     const bool rendered=cockpit::TakeUsed(id,eye);
     auto log=logger.load();
     if(state.pair) {
@@ -175,7 +180,12 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             if(eye==0) state.pairCapture=resource && CaptureDue(state,state.pairs+1) && state.capture.Prepare(state.device.Get(),resource,width,height) &&
                                          state.captureRight.Prepare(state.device.Get(),resource,width,height);
             auto* readback=state.pairCapture ? (eye==0 ? &state.capture : &state.captureRight) : nullptr;
-            if(!resource || width!=image.Width() || height!=image.Height() || !state.copier.Copy(back,resource,width,height,readback) || !image.Complete()) {
+            const auto desc=back->GetDesc();
+            if(!state.mirror || state.mirror->GetDesc().Width!=desc.Width || state.mirror->GetDesc().Height!=desc.Height || state.mirror->GetDesc().Format!=desc.Format)
+                state.mirror=CreateMirror(state.device.Get(),desc);
+            const auto mirrorCopy=!state.mirror ? MirrorCopy::None : eye==0 ? MirrorCopy::Save : MirrorCopy::Restore;
+            if(!resource || width!=image.Width() || height!=image.Height() ||
+               !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy) || !image.Complete()) {
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
             if(eye==0) { PublishEye(state,1); return true; }

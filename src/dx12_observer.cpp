@@ -4,6 +4,7 @@
 #include "dx12_observer.h"
 #include "background_play.h"
 #include "cockpit_vr.h"
+#include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
 #include <MinHook.h>
@@ -104,7 +105,11 @@ void Initialize() {
         if(!state.supported) { Log("Unsupported executable: every instrumentation refused; dxgi exports remain pass-through"); return; }
         if(backgroundplay::Requested()) backgroundplay::Install(Log);
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
-        if(state.vr && cockpit::Requested()) cockpit::Install(cockpit::Executable::Dx12,Log);
+        if(state.vr && cockpit::Requested()) {
+            cockpit::Install(cockpit::Executable::Dx12,Log);
+            videoplayback::Install(Log); // videos stay on the virtual screen
+            cockpit::SetVideoQuery(&videoplayback::Playing);
+        }
         state.initialized=true;
     });
 }

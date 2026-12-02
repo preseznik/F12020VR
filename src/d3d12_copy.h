@@ -26,6 +26,13 @@ struct D3D12Readback {
     void Unmap() noexcept;
 };
 
+// The monitor's copy of one eye (stereo): Save keeps the back buffer in the mirror texture, Restore puts the mirror
+// back into the back buffer before the game presents it, so the game's window shows one eye, not both in turn.
+enum class MirrorCopy { None, Save, Restore };
+
+// A texture for MirrorCopy with the back buffer's size and format, resting in D3D12_RESOURCE_STATE_COMMON.
+Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D3D12_RESOURCE_DESC& back);
+
 // A small ring of command allocators, each reused only after the fence shows the GPU finished with it.
 class D3D12QueueCopy {
 public:
@@ -39,7 +46,9 @@ public:
     bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue);
     // The back buffer (PRESENT, as a game leaves it for Present) into the image's top-left corner (RENDER_TARGET, the
     // state XR_KHR_D3D12_enable hands images over in); both go back to those states. A readback also copies the image.
-    bool Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);
+    // mirror (COMMON) is saved from or restored into the back buffer in the same command list, after the image copy.
+    bool Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr,
+              ID3D12Resource* mirror=nullptr,MirrorCopy mirrorCopy=MirrorCopy::None);
     bool WaitIdle() noexcept;
     // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
     void Reset() noexcept;

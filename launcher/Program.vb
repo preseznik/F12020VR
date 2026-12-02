@@ -120,7 +120,8 @@ Public Module Program
 
     Private Function SessionOptions(arguments As String()) As VrSessionOptions
         Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
-                                                 .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture")}
+                                                 .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture"),
+                                                 .NoBackgroundPlay = arguments.Contains("--no-background-play")}
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then
             Dim value As Integer
