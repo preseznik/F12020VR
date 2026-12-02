@@ -25,6 +25,9 @@ Public Class MainForm
     Private hudSize As ValueSlider
     Private hudUp As ValueSlider
     Private hudRight As ValueSlider
+    Private seatUp As ValueSlider
+    Private seatForward As ValueSlider
+    Private seatRight As ValueSlider
     Private ReadOnly diagnostics As New CheckBox With {.Name = "DiagnosticLogging", .Text = "Enable diagnostic logging", .AutoSize = True}
     Private ReadOnly desktop As New Button With {.Name = "Launch", .Text = "Launch", .AutoSize = True}
     Private ReadOnly vr As New Button With {.Name = "LaunchVr", .Text = "Launch VR", .AutoSize = True}
@@ -54,6 +57,8 @@ Public Class MainForm
         files = New SessionFiles(context)
         Try
             settings = LauncherSettings.Load(context)
+            ' The in-game menu's last save, if no session took it in yet.
+            If settings.ImportMenuFiles(context) Then settings.Save(context)
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is System.Text.Json.JsonException
             settings = New LauncherSettings()
             notice.Text = "Stored preferences could not be loaded: " & ex.Message & " They remain unchanged until you save."
@@ -86,7 +91,9 @@ Public Class MainForm
         graphicsPage.Controls.Add(graphicsTabs) : tabs.TabPages.Add(graphicsPage)
         BuildResolution(AddTabPage(graphicsTabs, "Resolution"))
         BuildPerformance(AddTabPage(graphicsTabs, "Performance"))
-        BuildHud(AddTabPage(tabs, "HUD"))
+        Dim seatAndHud = AddTabPage(tabs, "Seat & HUD")
+        BuildSeat(seatAndHud)
+        BuildHud(seatAndHud)
         layout.Controls.Add(tabs, 0, 2)
         headers.AddRange(FindHeaders(tabs))
         NewFeatures.Apply(layout)
@@ -228,6 +235,36 @@ Public Class MainForm
             .Text = "In 3D the game's HUD is shown on its own panel. Size 100 % makes the panel as wide as it is far away, so it keeps its size at any distance."})
     End Sub
 
+    ' The seat in 3D (src/vr_menu.h): 5 mm steps, within 50 cm; the in-game menu (Tab in 3D) moves it live.
+    Private Sub BuildSeat(body As Control)
+        Dim section = LauncherLayout.Section(body, "Seat")
+        Dim limit = LauncherSettings.SeatLimitMm \ 5
+        seatUp = New ValueSlider("SeatUp", -limit, limit, Math.Clamp(settings.SeatUpMm \ 5, -limit, limit), " cm", 2D)
+        LauncherLayout.Field(section, "Height", seatUp)
+        seatForward = New ValueSlider("SeatForward", -limit, limit, Math.Clamp(settings.SeatForwardMm \ 5, -limit, limit), " cm", 2D)
+        LauncherLayout.Field(section, "Forward", seatForward)
+        seatRight = New ValueSlider("SeatRight", -limit, limit, Math.Clamp(settings.SeatRightMm \ 5, -limit, limit), " cm", 2D)
+        LauncherLayout.Field(section, "Sideways", seatRight)
+        section.Controls.Add(New Label With {.Name = "SeatNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "Moves your head in the car from where the headset was recentered. In 3D, Tab opens the seat and HUD menu: arrows move the seat (Shift + Left/Right sideways), H switches to the HUD, Enter saves."})
+    End Sub
+
+    ' The in-game menu's saved seat and HUD (seat.txt, hud.txt) into these settings and the controls showing them.
+    Private Sub ImportMenu()
+        Try
+            If Not settings.ImportMenuFiles(context) Then Return
+            settings.Save(context)
+            hudFollow.Checked = settings.HudFollow
+            hudDistance.Value = Math.Clamp(settings.HudDistanceCm \ 5, 3, 400) : hudSize.Value = Math.Clamp(settings.HudSize \ 5, 2, 40)
+            hudUp.Value = Math.Clamp(settings.HudUp, -100, 60) : hudRight.Value = Math.Clamp(settings.HudRight, -100, 100)
+            Dim limit = LauncherSettings.SeatLimitMm \ 5
+            seatUp.Value = Math.Clamp(settings.SeatUpMm \ 5, -limit, limit) : seatForward.Value = Math.Clamp(settings.SeatForwardMm \ 5, -limit, limit)
+            seatRight.Value = Math.Clamp(settings.SeatRightMm \ 5, -limit, limit)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            notice.Text = ex.Message
+        End Try
+    End Sub
+
     Private Sub BuildDiagnostics(body As Control)
         Dim section = LauncherLayout.Section(body, "Diagnostics")
         diagnostics.Checked = settings.DiagnosticLogging
@@ -245,6 +282,7 @@ Public Class MainForm
         settings.HudFollow = hudFollow.Checked
         settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value
+        settings.SeatUpMm = seatUp.Value * 5 : settings.SeatForwardMm = seatForward.Value * 5 : settings.SeatRightMm = seatRight.Value * 5
         If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
         settings.DiagnosticLogging = diagnostics.Checked
         settings.Validate()
@@ -304,6 +342,7 @@ Public Class MainForm
             notice.Text = "The VR session stopped without a report. Open logs for details."
         End If
         sessionProcess.Dispose() : sessionProcess = Nothing
+        ImportMenu()
         RefreshState()
     End Sub
 

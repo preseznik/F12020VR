@@ -64,6 +64,10 @@ public:
     // The HUD target (RENDER_TARGET, drawn by hudredirect) into the overlay image (RENDER_TARGET) when one is given,
     // then cleared to transparent black for the next frame; both stay in RENDER_TARGET.
     bool Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);
+    // The menu panel's picture (premultiplied BGRA rows of width*4 bytes) into the panel image (RENDER_TARGET, where it
+    // stays), through an upload buffer of the image's format (RGBA images get the bytes swapped). pixels: a new
+    // picture, or nullptr to copy the last one into another of the swapchain's images.
+    bool Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height);
     bool WaitIdle() noexcept;
     // Frees the allocators and list only once the GPU is done with them; after a timeout they are leaked instead.
     void Reset() noexcept;
@@ -82,6 +86,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
     uint64_t signaled_{};
     unsigned slot_{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> panelUpload_;
+    uint8_t* panelMapped_{};
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT panelFootprint_{};
+    uint64_t panelPending_{};
+    UINT panelWidth_{},panelHeight_{};
+    DXGI_FORMAT panelFormat_{};
+    bool panelFilled_{};
     double waitedMs_{};
 };
 }

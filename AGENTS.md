@@ -49,7 +49,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   can't capture D3D12 images), `--runtime-manifest <json>` (xr-sim x64:
   `build/xr-sim-x64/xrsim-x64.json`), `--research-env F12020VR_RESEARCH_CAMERAS=1` (camera survey) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`,
   `--research-env F12020VR_RESEARCH_ONE_FRAME_STEREO=1` (both eyes from one game frame, lab only: needs
-  `--graphics async_compute|enabled|false`, slower than alternate-eye, docs/research/one-frame-stereo.md). Outcome
+  `--graphics async_compute|enabled|false`, slower than alternate-eye, docs/research/one-frame-stereo.md),
+  `--research-env F12020VR_RESEARCH_MENU_KEYS=4:TAB,5:UP,7:H,10:ENTER` (the in-game seat and HUD menu driven by key
+  taps at seconds of 3D; its saves stay in the session's log folder, never the player's settings). Outcome
   in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
   headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with
   `GRIDAUTOSPORTVR/.deps/xr-sim/tools/xrsim-shot.ps1 -Dir <that folder>` while the session runs.

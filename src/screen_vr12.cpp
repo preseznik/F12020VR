@@ -15,6 +15,9 @@
 #include "screen_settings.h"
 #include "screenshot.h"
 #include "stereo_scene.h"
+#include "vr_menu.h"
+#include "vr_menu_input.h"
+#include "vr_menu_panel.h"
 #include "xr_runtime.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -84,6 +87,16 @@ struct ScreenState {
     std::vector<D3D12HudTarget> retiredHud;
     D3D12Readback hudCapture;
     bool hudRedirected{},hudUsed{};
+    // The seat and HUD menu (vr_menu.h) while 3D shows: Tab opens its panel in front of the view.
+    vrmenu::Menu menu;
+    MenuPanelImage panelImage;
+    XrPosef panelPose{{0,0,0,1},{0,0,0}};
+    bool panelPlaced{};
+    HWND window{};
+    LARGE_INTEGER menuLast{};
+    double menuSeconds{};
+    unsigned menuCaptures{};
+    std::filesystem::path dataFolder; // the launcher's data folder: seat.txt and hud.txt
     unsigned drivingFrames{};
     // Diagnostics: game frame times and waits, summarised every 5 s.
     struct Timing {
@@ -117,6 +130,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     } catch(...) { }
     hudredirect::SetTarget({}); // the game's HUD goes back to its back buffer
     hudredirect::SetSkipShared(false);
+    menuinput::Withhold(false,false); state.menu.Dismiss();
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
@@ -127,7 +141,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
 
 // Opens the XR session with image zero at the back buffer's size and format family.
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
-    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo)) { Stop(state,"initialization"); return false; }
+    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo)) { Stop(state,"initialization"); return false; }
     if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
         hudredirect::SetTarget({}); state.hudRedirected=false;
         if(state.hudTarget.texture) state.retiredHud.push_back(state.hudTarget);
@@ -169,6 +183,19 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
                                       state.hud.size,state.hud.right,state.hud.up);
     }
     state.folder=screen::EnvironmentPath(L"F12020VR_LOG_DIR");
+    {
+        // The seat offset from the launcher (F12020VR_SEAT="right up forward", millimetres), and the menu that edits it
+        // and the HUD's placement. The launcher's data folder is two above the session's log folder.
+        vrmenu::Seat seat;
+        char text[64]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_SEAT",text,sizeof(text));
+        if(length && (length>=sizeof(text) || !vrmenu::Seat::Parse(std::string_view(text,length),seat))) RuntimeLog("XR seat offset rejected; using none");
+        state.menu=vrmenu::Menu(seat,state.hud);
+        if(!state.folder.empty()) state.dataFolder=std::filesystem::path(state.folder).parent_path().parent_path();
+        // A lab script's saves stay in the session's log folder: they never reach the player's launcher settings.
+        if(GetEnvironmentVariableW(L"F12020VR_RESEARCH_MENU_KEYS",nullptr,0)) state.dataFolder=state.folder;
+        if(auto log=logger.load()) log("XR seat offset right=%d up=%d forward=%d mm",seat.right,seat.up,seat.forward);
+    }
     state.stereo=cockpit::Requested();
     state.oneFrame=state.stereo && hudredirect::ReplayRequested();
     if(state.oneFrame) RuntimeLog("XR stereo on: each game frame renders the left eye and replays its view for the right eye (one-frame stereo, lab)");
@@ -257,6 +284,15 @@ void SaveCapture(ScreenState& state,D3D12Readback& readback,const wchar_t* name,
                 readback.width,readback.height);
 }
 
+// The eye's pose for the game's camera: tracked, relative to the recentered reference, plus the seat offset (metres:
+// x right, y up, z back, in the reference's axes, which the recenter lines up with the car).
+XrPosef EyePose(const ScreenState& state,unsigned eye) {
+    auto pose=state.pair->RelativeEyePose(eye);
+    const auto& seat=state.menu.CurrentSeat();
+    pose.position.x+=float(seat.right)/1000.f; pose.position.y+=float(seat.up)/1000.f; pose.position.z-=float(seat.forward)/1000.f;
+    return pose;
+}
+
 // One-frame stereo, as the game submits a frame (before the GPU runs it): the left eye's g_scene get the right eye's
 // last view as their previous view, since the history buffers they read (SSAO, reflections, fog, the depth the
 // occlusion culling reprojects) were drawn by the right eye's replay. The game itself would name the left eye's.
@@ -290,7 +326,7 @@ void PublishEye(ScreenState& state,unsigned eye) {
     const auto& views=state.pair->Views();
     cockpit::EyeRequest request;
     request.id=++state.nextId; request.eye=eye;
-    request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
+    request.pose=EyePose(state,eye); request.fov=views[eye].fov;
     if(state.oneFrame && eye==0) {
         auto& shared=Submitted();
         std::lock_guard lock(shared.mutex);
@@ -313,6 +349,70 @@ void PublishEye(ScreenState& state,unsigned eye) {
     hudredirect::SetSkipShared(!state.oneFrame && eye==state.sharedSkipEye);
 }
 
+// The saved seat offset and HUD placement, for the launcher (seat.txt, hud.txt in its data folder; written whole).
+void SaveMenu(ScreenState& state) {
+    auto log=logger.load();
+    const auto& seat=state.menu.CurrentSeat();
+    const auto& hud=state.menu.CurrentHud();
+    bool saved=!state.dataFolder.empty();
+    const auto write=[&](const wchar_t* name,const std::string& text) {
+        const auto target=state.dataFolder/name,temporary=state.dataFolder/(std::wstring(name)+L".tmp");
+        {
+            std::ofstream output(temporary,std::ios::binary|std::ios::trunc);
+            output<<text<<"\n";
+            if(!output.good()) return false;
+        }
+        return MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    };
+    try { saved=saved && write(L"seat.txt",seat.Format()) && write(L"hud.txt",hud.Format()); } catch(...) { saved=false; }
+    if(log) log("XR menu saved=%u seat=%s hud=%s",unsigned(saved),seat.Format().c_str(),hud.Format().c_str());
+}
+
+// The menu, once per stereo pair before it is submitted: the keyboard (or the lab's script) drives it, the HUD's
+// placement follows it live, saving writes the files, and while it is open its panel shows in front of the view where
+// it opened. False: the panel could not be shown (the pair is incomplete).
+bool MenuFrame(ScreenState& state) {
+    LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+    LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+    const double seconds=state.menuLast.QuadPart ? double(now.QuadPart-state.menuLast.QuadPart)/double(frequency.QuadPart) : 0;
+    state.menuLast=now; state.menuSeconds+=seconds;
+    // Without the window's subclass its keys would reach the game too: no menu then.
+    if(!menuinput::Attached()) return true;
+    const auto version=state.menu.Version();
+    state.menu.Update(menuinput::Poll(state.window,state.menuSeconds),seconds);
+    if(state.menu.Version()!=version && state.diagnostics)
+        if(auto log=logger.load()) {
+            const auto& seat=state.menu.CurrentSeat();
+            log("XR menu open=%u page=%s seat=%s hud=%s",unsigned(state.menu.IsOpen()),state.menu.CurrentPage()==vrmenu::PageKind::Seat ? "seat" : "hud",
+                seat.Format().c_str(),state.menu.CurrentHud().Format().c_str());
+        }
+    menuinput::Withhold(true,state.menu.IsOpen());
+    state.hud=state.menu.CurrentHud();
+    if(state.menu.TakeSaved()) SaveMenu(state);
+    if(!state.menu.IsOpen()) { state.panelPlaced=false; return true; }
+    if(!state.panelPlaced) {
+        // Level, 60 cm ahead of where the player looks and 15 cm low; it stays there while open.
+        try { state.panelPose=math::OffsetPose(math::RecenterPose(math::CenterPose(state.pair->Views()),{{0,0,0,1},{0,0,0}}),{0,-.15f,-.6f}); }
+        catch(...) { return false; }
+        state.panelPlaced=true;
+        if(auto log=logger.load()) log("XR menu opened");
+    }
+    bool changed{};
+    const uint8_t* pixels=state.panelImage.Render(state.menu,changed);
+    // Lab captures: each new picture of the panel (xr-sim cannot capture D3D12 layers).
+    if(pixels && changed && state.captureRequested && !state.folder.empty() && state.menuCaptures<MaxCaptures) {
+        ++state.menuCaptures;
+        const auto image=screenshot::Bmp(MenuPanelImage::Width,MenuPanelImage::Height,pixels,MenuPanelImage::Width*4,false);
+        const auto path=std::filesystem::path(state.folder)/(L"headset-menu-"+std::to_wstring(state.menu.Version())+L".bmp");
+        std::ofstream output(path,std::ios::binary|std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(image.data()),std::streamsize(image.size()));
+    }
+    auto image=state.pair->AcquireSeatPanel();
+    auto* resource=image.Resource12();
+    if(!pixels || !resource || !state.copier.Panel(resource,changed ? pixels : nullptr,MenuPanelImage::Width,MenuPanelImage::Height) || !image.Complete()) return false;
+    return state.pair->ShowSeatPanel(state.panelPose,.36f,.48f);
+}
+
 // One-frame stereo, between the GPU wait and the replay: every g_scene the replayed lists bind that carries this frame's
 // left eye (its projection holds the left field of view) gets the right eye's view (stereo_scene.h) and, as its previous
 // view, the right eye's of the last frame. Other cameras' g_scene (shadows, mirrors, the reflection cube) stay.
@@ -322,7 +422,7 @@ bool PatchRightEye(void* context,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigne
         auto& r=state.replay;
         if(!state.pair) return false;
         const auto& views=state.pair->Views();
-        const XrPosef leftPose=state.pair->RelativeEyePose(0),rightPose=state.pair->RelativeEyePose(1);
+        const XrPosef leftPose=EyePose(state,0),rightPose=EyePose(state,1);
         std::array<uint8_t,2*stereoscene::SceneViewBytes> data{},right{};
         bool built{};
         static_assert(sizeof(data)==hudredirect::ReplayBytes);
@@ -426,6 +526,7 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                 if(state.replay.consecutiveFailures>=90) { Stop(state,"replay-failed"); return true; }
                 return true;
             }
+            if(!MenuFrame(state)) { Stop(state,"menu-panel-incomplete"); return true; }
             bool submitted{};
             if(state.hudRedirected && state.hudTarget.texture) {
                 // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
@@ -517,6 +618,14 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             Stop(state,"back-buffer-unsupported"); return;
         }
         if(!Prepare(state,queue,desc)) return;
+        if(state.stereo && !state.window) {
+            DXGI_SWAP_CHAIN_DESC chainDesc{};
+            if(SUCCEEDED(chain->GetDesc(&chainDesc)) && chainDesc.OutputWindow) {
+                state.window=chainDesc.OutputWindow;
+                const bool attached=menuinput::Attach(state.window);
+                log("XR menu keys attached=%u (Tab opens the seat and HUD menu in 3D)",unsigned(attached));
+            }
+        }
         if(screen::RecenterPressed(state.settings.recenterKey,state.recenter)) {
             state.xr.RequestRecenter(state.settings.recenterTilt);
             RuntimeLog(("XR recenter requested key="+state.settings.recenterKey.Describe()+(state.settings.recenterTilt ? " tilt=1" : "")).c_str());
@@ -544,7 +653,12 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
                 ++state.switches; state.lastStereo=stereo;
                 log("XR headset shows %s (pairs=%llu)",stereo ? "3D" : "the virtual screen",static_cast<unsigned long long>(state.pairs));
             }
-            if(!stereo) hudredirect::SetSkipShared(false);
+            if(!stereo) {
+                hudredirect::SetSkipShared(false);
+                // 3D stopped: the menu closes as Esc would, and its keys reach the game again.
+                state.menu.Dismiss(); state.hud=state.menu.CurrentHud(); state.panelPlaced=false; state.menuLast={};
+                menuinput::Withhold(false,false);
+            }
             if(stereo || state.stopped) return;
         }
         LARGE_INTEGER screenWait{}; QueryPerformanceCounter(&screenWait);

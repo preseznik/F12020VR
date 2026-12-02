@@ -79,11 +79,11 @@ bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWid
       catch(...) { Report("XR initialization exception"); }
     Shutdown(); failed_=true; return false;
 }
-bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay) noexcept {
+bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay,bool seatPanel) noexcept {
     if(instance_ || !device || !queue || screenWidth>MaxDimension || screenHeight>MaxDimension || (screenWidth==0)!=(screenHeight==0)) return false;
     ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
     d3d12_=true; device12_=device; queue12_=queue; screenWidth_=screenWidth; screenHeight_=screenHeight; screenFormat_=screenFormat;
-    overlayEnabled_=overlay; seatPanelEnabled_=perfPanelEnabled_=false;
+    overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=false;
     try {
         if(InitializeResources(nullptr,1.f,0,0)) return true;
     } catch(const std::exception& error) { Report("XR initialization exception: %s",error.what()); }
@@ -447,7 +447,8 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     // The seat menu panel stays where it opened in LOCAL space, in front of the HUD.
     XrCompositionLayerQuad seat{XR_TYPE_COMPOSITION_LAYER_QUAD};
     seat.space=space_; seat.eyeVisibility=XR_EYE_VISIBILITY_BOTH; seat.pose=seatPose_; seat.size=seatSize_;
-    seat.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT|XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    // D3D12's panel is copied premultiplied (vr_menu_panel.h); D3D11's goes through TexturePresenter's straight alpha.
+    seat.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT|(d3d12_ ? 0 : XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
     seat.subImage.swapchain=eyes_[3].handle;
     seat.subImage.imageRect.extent={int32_t(eyes_[3].width),int32_t(eyes_[3].height)};
     // GRID2VR's FPS / GPU strip: 1.5 m ahead and 45 cm below the view, or 60 cm below the

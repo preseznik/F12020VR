@@ -208,6 +208,64 @@ Public Class LauncherSettings
     Public Function HudEnvironment() As String
         Return String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1:0.00} {2} {3} {4}", If(HudFollow, 1, 0), HudDistanceCm / 100.0, HudSize, HudRight, HudUp)
     End Function
+    ' The seat in 3D (the in-game menu's Seat page, src/vr_menu.h): millimetres right / up / forward of the tracked
+    ' head, each within 500.
+    Public Const SeatLimitMm As Integer = 500
+    Public Property SeatRightMm As Integer
+    Public Property SeatUpMm As Integer
+    Public Property SeatForwardMm As Integer
+
+    ' F12020VR_SEAT for the game: "right up forward".
+    Public Function SeatEnvironment() As String
+        Return String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1} {2}", SeatRightMm, SeatUpMm, SeatForwardMm)
+    End Function
+
+    ' What the in-game menu saved (seat.txt and hud.txt in the user folder, written by the game when the player saves
+    ' the panel) replaces these settings. Each file is removed once read, a malformed one too. True when a value changed.
+    Public Function ImportMenuFiles(context As InstallContext) As Boolean
+        Dim changed = False
+        Dim invariant = Globalization.CultureInfo.InvariantCulture
+        Dim seatPath = Path.Combine(context.UserRoot, "seat.txt")
+        Dim seatParts = ReadMenuFile(seatPath)
+        If seatParts IsNot Nothing AndAlso seatParts.Length = 3 Then
+            Dim values(2) As Integer
+            If Enumerable.Range(0, 3).All(Function(i) Integer.TryParse(seatParts(i), Globalization.NumberStyles.AllowLeadingSign, invariant, values(i)) AndAlso Math.Abs(values(i)) <= SeatLimitMm) Then
+                changed = changed OrElse SeatRightMm <> values(0) OrElse SeatUpMm <> values(1) OrElse SeatForwardMm <> values(2)
+                SeatRightMm = values(0) : SeatUpMm = values(1) : SeatForwardMm = values(2)
+            End If
+        End If
+        Dim hudParts = ReadMenuFile(Path.Combine(context.UserRoot, "hud.txt"))
+        If hudParts IsNot Nothing AndAlso hudParts.Length = 5 Then
+            Dim follow, size, right, up As Integer
+            Dim distance As Double
+            If Integer.TryParse(hudParts(0), Globalization.NumberStyles.None, invariant, follow) AndAlso (follow = 0 OrElse follow = 1) AndAlso
+               Double.TryParse(hudParts(1), Globalization.NumberStyles.AllowDecimalPoint, invariant, distance) AndAlso
+               Integer.TryParse(hudParts(2), Globalization.NumberStyles.None, invariant, size) AndAlso
+               Integer.TryParse(hudParts(3), Globalization.NumberStyles.AllowLeadingSign, invariant, right) AndAlso
+               Integer.TryParse(hudParts(4), Globalization.NumberStyles.AllowLeadingSign, invariant, up) Then
+                Dim centimetres = CInt(Math.Round(distance * 100))
+                If centimetres >= 15 AndAlso centimetres <= 2000 AndAlso size >= 10 AndAlso size <= 200 AndAlso right >= -100 AndAlso right <= 100 AndAlso up >= -100 AndAlso up <= 60 Then
+                    changed = changed OrElse HudFollow <> (follow = 1) OrElse HudDistanceCm <> centimetres OrElse HudSize <> size OrElse HudRight <> right OrElse HudUp <> up
+                    HudFollow = follow = 1 : HudDistanceCm = centimetres : HudSize = size : HudRight = right : HudUp = up
+                End If
+            End If
+        End If
+        Return changed
+    End Function
+
+    ' A menu file's space-separated values, then the file is deleted; Nothing when it is absent or unreadable.
+    Private Shared Function ReadMenuFile(path As String) As String()
+        Try
+            If Not File.Exists(path) Then Return Nothing
+            SafeFiles.NoLinks(path)
+            If New FileInfo(path).Length > 256 Then File.Delete(path) : Return Nothing
+            Dim text = File.ReadAllText(path).Trim()
+            File.Delete(path)
+            Return text.Split(" "c, StringSplitOptions.RemoveEmptyEntries)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return Nothing
+        End Try
+    End Function
     ' F1 2020's window during a VR session on the flat virtual screen (windowed, journaled and restored afterwards;
     ' ProJict 4fc4a27b).
     Public Shared ReadOnly VrWindowSizes As (Width As Integer, Height As Integer)() = {(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)}
@@ -266,6 +324,9 @@ Public Class LauncherSettings
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
         If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then
             Throw New IOException("Choose a HUD distance of 0.15-20 m, a size of 10-200 %, sideways -100 to 100 cm and height -100 to 60 cm.")
+        End If
+        If Math.Abs(SeatRightMm) > SeatLimitMm OrElse Math.Abs(SeatUpMm) > SeatLimitMm OrElse Math.Abs(SeatForwardMm) > SeatLimitMm Then
+            Throw New IOException("Choose seat offsets within 50 cm.")
         End If
         If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
         Dim toggleKey = ToggleVrKeyProblem(ToggleVrKey, ToggleVrModifiers, RecenterKey, RecenterModifiers)

@@ -97,7 +97,8 @@ public:
     // virtual screen uses image zero) to the back buffer (0: the recommended eye size); screenFormat is the back
     // buffer's, which the images' format family must match for CopyTextureRegion (8-bit RGBA or BGRA).
     // overlay: image two (the HUD panel), also at the screen size.
-    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false) noexcept;
+    // seatPanel: image three, the seat and HUD menu's panel (SeatPanelWidth x SeatPanelHeight, premultiplied).
+    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false,bool seatPanel=false) noexcept;
     bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;
     Frame BeginFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Stereo); }

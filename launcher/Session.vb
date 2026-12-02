@@ -234,6 +234,8 @@ Public Class VrSession
                 Restore(context)
             End If
             Dim settings = LauncherSettings.Load(context)
+            ' What the in-game menu saved last time (the launcher window takes it in too when it sees a session end).
+            If settings.ImportMenuFiles(context) Then settings.Save(context)
             If options.LabDx12 Then
                 RunStockDx12(files, settings)
                 Return
@@ -261,7 +263,7 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
                 "render_scale=" & settings.VrRenderScale, "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
@@ -290,6 +292,7 @@ Public Class VrSession
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
+                start.Environment("F12020VR_SEAT") = settings.SeatEnvironment()
                 start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
             End If
             VrApiLayers.Configure(start, layers)

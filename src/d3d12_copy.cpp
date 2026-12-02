@@ -1,4 +1,5 @@
 #include "d3d12_copy.h"
+#include <cstring>
 
 namespace f12020vr {
 namespace {
@@ -197,13 +198,62 @@ bool D3D12QueueCopy::Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView
     return Submit();
 }
 
+bool D3D12QueueCopy::Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height) {
+    if(!queue_ || !image || !width || !height) return false;
+    const auto desc=image->GetDesc();
+    if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width<width || desc.Height<height || !FormatFamily(desc.Format)) return false;
+    if(!panelUpload_ || panelWidth_!=width || panelHeight_!=height || panelFormat_!=desc.Format) {
+        if(panelUpload_ && !Wait(panelPending_)) return false;
+        panelUpload_.Reset(); panelMapped_=nullptr; panelFilled_=false;
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        if(FAILED(queue_->GetDevice(IID_PPV_ARGS(&device)))) return false;
+        auto region=desc; region.Width=width; region.Height=height; region.MipLevels=1; region.DepthOrArraySize=1;
+        UINT64 total{};
+        device->GetCopyableFootprints(&region,0,1,0,&panelFootprint_,nullptr,nullptr,&total);
+        D3D12_HEAP_PROPERTIES upload{}; upload.Type=D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC buffer{}; buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width=total; buffer.Height=1;
+        buffer.DepthOrArraySize=1; buffer.MipLevels=1; buffer.SampleDesc.Count=1; buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        void* mapped{};
+        if(FAILED(device->CreateCommittedResource(&upload,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&panelUpload_))) ||
+           FAILED(panelUpload_->Map(0,nullptr,&mapped)) || !mapped) { panelUpload_.Reset(); return false; }
+        panelMapped_=static_cast<uint8_t*>(mapped); panelWidth_=width; panelHeight_=height; panelFormat_=desc.Format;
+    }
+    if(pixels) {
+        // The last copy reads the buffer until it completes.
+        if(!Wait(panelPending_)) return false;
+        const bool rgba=FormatFamily(panelFormat_)==1;
+        for(UINT row=0;row<height;++row) {
+            auto* target=panelMapped_+panelFootprint_.Offset+UINT64(row)*panelFootprint_.Footprint.RowPitch;
+            const auto* source=pixels+size_t(row)*width*4;
+            if(!rgba) { std::memcpy(target,source,size_t(width)*4); continue; }
+            for(UINT x=0;x<width;++x) { target[x*4]=source[x*4+2]; target[x*4+1]=source[x*4+1]; target[x*4+2]=source[x*4]; target[x*4+3]=source[x*4+3]; }
+        }
+        panelFilled_=true;
+    }
+    if(!panelFilled_ || !Begin()) return false;
+    const auto toCopy=Transition(image,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+    list_->ResourceBarrier(1,&toCopy);
+    const auto target=Subresource(image);
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource=panelUpload_.Get(); source.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; source.PlacedFootprint=panelFootprint_;
+    const D3D12_BOX box{0,0,0,width,height,1};
+    list_->CopyTextureRegion(&target,0,0,0,&source,&box);
+    const auto back=Transition(image,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list_->ResourceBarrier(1,&back);
+    if(!Submit()) return false;
+    panelPending_=signaled_;
+    return true;
+}
+
 bool D3D12QueueCopy::WaitIdle() noexcept { return !fence_ || Wait(signaled_); }
 
 void D3D12QueueCopy::Reset() noexcept {
     if(fence_ && !Wait(signaled_)) {
         list_.Detach();
         for(auto& allocator:allocators_) allocator.Detach();
+        panelUpload_.Detach(); // a copy may still read it
     }
+    panelUpload_.Reset(); panelMapped_=nullptr; panelFilled_=false; panelPending_=0; panelWidth_=panelHeight_=0;
     list_.Reset();
     for(auto& allocator:allocators_) allocator.Reset();
     fence_.Reset(); queue_.Reset();
