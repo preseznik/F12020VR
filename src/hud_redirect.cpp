@@ -3,6 +3,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
@@ -15,10 +16,37 @@ using CreateGraphicsFn=HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*,const D3D12_GR
 using CreateRtvFn=void (STDMETHODCALLTYPE*)(ID3D12Device*,ID3D12Resource*,const D3D12_RENDER_TARGET_VIEW_DESC*,D3D12_CPU_DESCRIPTOR_HANDLE);
 using SetPsoFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,ID3D12PipelineState*);
 using SetTargetsFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,const D3D12_CPU_DESCRIPTOR_HANDLE*,BOOL,const D3D12_CPU_DESCRIPTOR_HANDLE*);
+using CreateDsvFn=void (STDMETHODCALLTYPE*)(ID3D12Device*,ID3D12Resource*,const D3D12_DEPTH_STENCIL_VIEW_DESC*,D3D12_CPU_DESCRIPTOR_HANDLE);
+using DispatchFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,UINT,UINT);
+using IndirectFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,ID3D12CommandSignature*,UINT,ID3D12Resource*,UINT64,ID3D12Resource*,UINT64);
+using CloseFn=HRESULT (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*);
+using ResetFn=HRESULT (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,ID3D12CommandAllocator*,ID3D12PipelineState*);
+using ExecuteFn=void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*,UINT,ID3D12CommandList* const*);
 CreateGraphicsFn realCreateGraphics{};
 CreateRtvFn realCreateRtv{};
 SetPsoFn realSetPso{};
 SetTargetsFn realSetTargets{};
+CreateDsvFn realCreateDsv{};
+DispatchFn realDispatch{};
+IndirectFn realIndirect{};
+CloseFn realClose{};
+ResetFn realReset{};
+ExecuteFn realExecute{};
+
+// Shared work once per stereo pair: each command list's render targets, classified while the game records it.
+enum : uint8_t { PerView=1, SharedTarget=2, Compute=4 };
+bool sharedEnabled{};
+std::atomic<bool> skipShared{};
+std::atomic<UINT> backWidth{},backHeight{};
+ID3D12CommandQueue* gameQueue{};
+std::shared_mutex targetMutex;
+std::unordered_map<SIZE_T,ID3D12Resource*> targetViews; // every RTV and DSV handle
+std::mutex classMutex;
+std::unordered_map<const void*,uint8_t> listClasses;
+std::atomic<unsigned> listsSubmitted{},listsSkipped{},listsLogged{};
+// Per recording thread: the list being classified and its marks, stored when the list is closed or the thread moves on.
+struct ListMarks { const void* list{}; uint8_t marks{}; };
+thread_local ListMarks listMarks;
 
 Logger logger{};
 std::mutex writeMutex;
@@ -48,6 +76,34 @@ ID3D12PipelineState* Twin(ID3D12PipelineState* pso) {
     std::shared_lock lock(twinMutex);
     const auto found=twins.find(pso);
     return found!=twins.end() ? found->second : nullptr;
+}
+
+void StoreMarks() {
+    auto& current=listMarks;
+    if(!current.list || !current.marks) { current={}; return; }
+    std::lock_guard lock(classMutex);
+    listClasses[current.list]|=current.marks;
+    current={};
+}
+void Mark(const void* list,uint8_t marks) {
+    if(listMarks.list!=list) { StoreMarks(); listMarks.list=list; }
+    listMarks.marks|=marks;
+}
+// The back buffer's size and its halvings (to 1/64) are the view's own targets; anything else is shared.
+uint8_t TargetClass(ID3D12Resource* resource) noexcept {
+    const auto desc=resource->GetDesc();
+    const UINT width=backWidth.load(std::memory_order_relaxed),height=backHeight.load(std::memory_order_relaxed);
+    if(!width || !height) return PerView;
+    for(UINT shift=0;shift<=6;++shift) {
+        const long long w=width>>shift,h=height>>shift;
+        if(std::llabs(static_cast<long long>(desc.Width)-w)<=1 && std::llabs(static_cast<long long>(desc.Height)-h)<=1) return PerView;
+    }
+    return SharedTarget;
+}
+ID3D12Resource* TargetView(SIZE_T handle) {
+    std::shared_lock lock(targetMutex);
+    const auto found=targetViews.find(handle);
+    return found!=targetViews.end() ? found->second : nullptr;
 }
 
 // The HUD's pipelines: one R8G8B8A8_UNORM target, no depth, colour blended source alpha over inverse source alpha.
@@ -82,6 +138,7 @@ HRESULT STDMETHODCALLTYPE CreateGraphics(ID3D12Device* device,const D3D12_GRAPHI
 
 void STDMETHODCALLTYPE CreateRtv(ID3D12Device* device,ID3D12Resource* resource,const D3D12_RENDER_TARGET_VIEW_DESC* desc,D3D12_CPU_DESCRIPTOR_HANDLE handle) {
     realCreateRtv(device,resource,desc,handle);
+    if(sharedEnabled) try { std::unique_lock lock(targetMutex); targetViews[handle.ptr]=resource; } catch(...) { }
     try {
         const bool ui=IsBackBuffer(resource) && desc && desc->Format==DXGI_FORMAT_R8G8B8A8_UNORM;
         if(!ui && !IsUiView(handle.ptr)) return;
@@ -102,8 +159,66 @@ void STDMETHODCALLTYPE SetPso(ID3D12GraphicsCommandList* list,ID3D12PipelineStat
     realSetPso(list,pso);
 }
 
+void STDMETHODCALLTYPE CreateDsv(ID3D12Device* device,ID3D12Resource* resource,const D3D12_DEPTH_STENCIL_VIEW_DESC* desc,D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+    realCreateDsv(device,resource,desc,handle);
+    try { std::unique_lock lock(targetMutex); targetViews[handle.ptr]=resource; } catch(...) { }
+}
+void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* list,UINT x,UINT y,UINT z) {
+    try { Mark(list,Compute); } catch(...) { }
+    realDispatch(list,x,y,z);
+}
+void STDMETHODCALLTYPE Indirect(ID3D12GraphicsCommandList* list,ID3D12CommandSignature* signature,UINT count,ID3D12Resource* arguments,UINT64 offset,ID3D12Resource* counts,UINT64 countOffset) {
+    try { Mark(list,Compute); } catch(...) { }
+    realIndirect(list,signature,count,arguments,offset,counts,countOffset);
+}
+HRESULT STDMETHODCALLTYPE Close(ID3D12GraphicsCommandList* list) {
+    try { if(listMarks.list==list) StoreMarks(); } catch(...) { }
+    return realClose(list);
+}
+HRESULT STDMETHODCALLTYPE Reset(ID3D12GraphicsCommandList* list,ID3D12CommandAllocator* allocator,ID3D12PipelineState* pso) {
+    try {
+        if(listMarks.list==list) listMarks={};
+        std::lock_guard lock(classMutex);
+        listClasses.erase(list); // recorded afresh from here
+    } catch(...) { }
+    return realReset(list,allocator,pso);
+}
+// The game queue's submissions: while skip is set, lists that only drew shared targets and ran no compute stay out.
+void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue,UINT count,ID3D12CommandList* const* lists) {
+    constexpr UINT MaxLists=64;
+    if(queue!=gameQueue || !skipShared.load(std::memory_order_relaxed) || !lists || count>MaxLists) {
+        if(queue==gameQueue) listsSubmitted.fetch_add(count,std::memory_order_relaxed);
+        realExecute(queue,count,lists); return;
+    }
+    ID3D12CommandList* kept[MaxLists]{};
+    UINT keptCount{};
+    try {
+        std::lock_guard lock(classMutex);
+        for(UINT i=0;i<count;++i) {
+            const auto found=listClasses.find(lists[i]);
+            const uint8_t marks=found!=listClasses.end() ? found->second : 0;
+            // Lists that bind only shared targets (mirrors, the reflection cube): their compute is those views' own
+            // (lab of 2026-12-02: four such lists a frame, each with dispatches). Lists that touch a view-sized target stay.
+            const bool skip=(marks&SharedTarget) && !(marks&PerView);
+            // Diagnostics: the first lists' classes on skipping frames (view, shared, compute).
+            if(logger && listsLogged.fetch_add(1)<160)
+                logger("Shared work: list=%p view=%u shared=%u compute=%u skipped=%u",static_cast<void*>(lists[i]),unsigned((marks&PerView)!=0),
+                       unsigned((marks&SharedTarget)!=0),unsigned((marks&Compute)!=0),unsigned(skip));
+            if(skip) continue;
+            kept[keptCount++]=lists[i];
+        }
+    } catch(...) { realExecute(queue,count,lists); return; }
+    listsSubmitted.fetch_add(count,std::memory_order_relaxed);
+    listsSkipped.fetch_add(count-keptCount,std::memory_order_relaxed);
+    if(keptCount) realExecute(queue,keptCount,kept);
+}
+
 void STDMETHODCALLTYPE SetTargets(ID3D12GraphicsCommandList* list,UINT count,const D3D12_CPU_DESCRIPTOR_HANDLE* targets,BOOL single,const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
     const SIZE_T hud=target.load(std::memory_order_relaxed);
+    if(sharedEnabled) try {
+        ID3D12Resource* bound=count && targets ? TargetView(targets[0].ptr) : (depth ? TargetView(depth->ptr) : nullptr);
+        if(bound) Mark(list,TargetClass(bound));
+    } catch(...) { }
     auto& state=threadState;
     if(state.list!=list) state={list,false,nullptr};
     const bool wasSwitched=state.switched;
@@ -138,15 +253,17 @@ void RefreshBackBuffers(IDXGISwapChain* chain) noexcept {
             ComPtr<ID3D12Resource> buffer;
             if(SUCCEEDED(chain->GetBuffer(i,IID_PPV_ARGS(&buffer)))) backBuffers[i].store(buffer.Get()); // the swapchain keeps it alive
         }
+        backWidth.store(desc.BufferDesc.Width); backHeight.store(desc.BufferDesc.Height);
     } catch(...) { }
 }
 
-bool Install(ID3D12Device* device,IDXGISwapChain* chain,Logger log) noexcept {
+bool Install(ID3D12Device* device,ID3D12CommandQueue* queue,IDXGISwapChain* chain,Logger log) noexcept {
     static std::once_flag once;
     static bool installed{};
     try {
         std::call_once(once,[&] {
-            logger=log;
+            logger=log; gameQueue=queue;
+            sharedEnabled=SharedRequested();
             RefreshBackBuffers(chain);
             const auto initialized=MH_Initialize();
             if(initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) { if(log) log("HUD redirect: MinHook=%d",initialized); return; }
@@ -161,6 +278,17 @@ bool Install(ID3D12Device* device,IDXGISwapChain* chain,Logger log) noexcept {
                 auto** table=*reinterpret_cast<void***>(list.Get());
                 ok=Hook(table[25],reinterpret_cast<void*>(&SetPso),reinterpret_cast<void**>(&realSetPso)) &&
                    Hook(table[46],reinterpret_cast<void*>(&SetTargets),reinterpret_cast<void**>(&realSetTargets));
+                // Shared work once per stereo pair: classify lists and filter the game queue's submissions.
+                if(ok && sharedEnabled) {
+                    const bool shared=Hook(deviceTable[21],reinterpret_cast<void*>(&CreateDsv),reinterpret_cast<void**>(&realCreateDsv)) &&
+                        Hook(table[9],reinterpret_cast<void*>(&Close),reinterpret_cast<void**>(&realClose)) &&
+                        Hook(table[10],reinterpret_cast<void*>(&Reset),reinterpret_cast<void**>(&realReset)) &&
+                        Hook(table[14],reinterpret_cast<void*>(&Dispatch),reinterpret_cast<void**>(&realDispatch)) &&
+                        Hook(table[59],reinterpret_cast<void*>(&Indirect),reinterpret_cast<void**>(&realIndirect)) &&
+                        Hook((*reinterpret_cast<void***>(queue))[10],reinterpret_cast<void*>(&Execute),reinterpret_cast<void**>(&realExecute));
+                    if(!shared) sharedEnabled=false; // the hooks made so far only classify; nothing is ever skipped
+                    if(log) log("Shared work once per stereo pair hooks=%u",unsigned(shared));
+                }
             } else ok=false;
             installed=ok;
             HMODULE pinned{};
@@ -172,6 +300,14 @@ bool Install(ID3D12Device* device,IDXGISwapChain* chain,Logger log) noexcept {
 }
 
 void SetTarget(D3D12_CPU_DESCRIPTOR_HANDLE value) noexcept { target.store(value.ptr,std::memory_order_relaxed); }
+bool SharedRequested() noexcept {
+    wchar_t value[8]{};
+    return GetEnvironmentVariableW(L"F12020VR_SHARED_ONCE_PER_PAIR",value,8)==1 && value[0]==L'1';
+}
+void SetSkipShared(bool skip) noexcept { skipShared.store(skip && sharedEnabled,std::memory_order_relaxed); }
+void TakeSharedCounts(unsigned& submitted,unsigned& skipped) noexcept {
+    submitted=listsSubmitted.exchange(0,std::memory_order_relaxed); skipped=listsSkipped.exchange(0,std::memory_order_relaxed);
+}
 unsigned Redirects() noexcept { return redirects.load(std::memory_order_relaxed); }
 unsigned Twins() noexcept { return twinCount.load(std::memory_order_relaxed); }
 }

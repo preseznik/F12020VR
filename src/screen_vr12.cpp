@@ -98,6 +98,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
         }
     } catch(...) { }
     hudredirect::SetTarget({}); // the game's HUD goes back to its back buffer
+    hudredirect::SetSkipShared(false);
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
@@ -190,10 +191,12 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
     const double window=Milliseconds(state,t.windowStart,end);
     if(window<5000.0 || !t.frames) return;
     auto log=logger.load();
-    if(log) log("XR timing game_frame_ms avg=%.2f max=%.2f fps=%.1f pairs_per_s=%.1f screen_per_s=%.1f headset_wait_ms avg=%.2f max=%.2f copy_wait_ms=%.1f per_s ours_ms avg=%.2f max=%.2f",
+    unsigned submitted{},skipped{};
+    hudredirect::TakeSharedCounts(submitted,skipped);
+    if(log) log("XR timing game_frame_ms avg=%.2f max=%.2f fps=%.1f pairs_per_s=%.1f screen_per_s=%.1f headset_wait_ms avg=%.2f max=%.2f copy_wait_ms=%.1f per_s ours_ms avg=%.2f max=%.2f lists_skipped=%u/%u",
                 t.frameSum/t.frames,t.frameMax,1000.0*t.frames/window,1000.0*double(state.pairs-t.pairsAtStart)/window,
                 1000.0*double(state.xr.ScreenSubmitted()-t.screenAtStart)/window,t.waits ? t.headsetWait/t.waits : 0.0,t.headsetWaitMax,
-                state.copier.TakeWaitedMs()*1000.0/window,t.ourMs/t.frames,t.ourMax);
+                state.copier.TakeWaitedMs()*1000.0/window,t.ourMs/t.frames,t.ourMax,skipped,submitted);
     ++t.lines;
     t.windowStart=end; t.frameSum=t.frameMax=t.headsetWait=t.headsetWaitMax=t.ourMs=t.ourMax=0; t.frames=t.waits=0;
     t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted();
@@ -231,6 +234,8 @@ void PublishEye(ScreenState& state,unsigned eye) {
     request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
     cockpit::Publish(request);
     state.expectEye=eye; state.expectId=request.id;
+    // The right eye's frame reuses the left one's shadows, mirrors and reflections (Graphics > Performance).
+    hudredirect::SetSkipShared(eye==1);
 }
 
 // One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main
@@ -375,6 +380,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
                 ++state.switches; state.lastStereo=stereo;
                 log("XR headset shows %s (pairs=%llu)",stereo ? "3D" : "the virtual screen",static_cast<unsigned long long>(state.pairs));
             }
+            if(!stereo) hudredirect::SetSkipShared(false);
             if(stereo || state.stopped) return;
         }
         LARGE_INTEGER screenWait{}; QueryPerformanceCounter(&screenWait);

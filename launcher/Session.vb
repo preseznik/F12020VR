@@ -133,6 +133,9 @@ Public Class VrSessionOptions
     Public Property LabCapture As Boolean
     ' Lab runs: the game pauses when it loses focus, as without F12020VR (a background lab race then opens the pause menu).
     Public Property NoBackgroundPlay As Boolean
+    ' Lab runs: Graphics > Performance switched on for this session only.
+    Public Property LighterReflections As Boolean
+    Public Property SharedOncePerPair As Boolean
     ' Lab runs: the 3D render scale for this session only (50-150 %).
     Public Property RenderScale As Integer
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
@@ -238,6 +241,8 @@ Public Class VrSession
             If options.RuntimeManifest <> "" Then settings.RuntimeMode = "other" : settings.OtherRuntimeManifest = options.RuntimeManifest
             If options.WindowWidth > 0 Then settings.VrWindowWidth = options.WindowWidth : settings.VrWindowHeight = options.WindowHeight
             If options.RenderScale > 0 Then settings.VrRenderScale = options.RenderScale
+            If options.LighterReflections Then settings.LighterReflections = True
+            If options.SharedOncePerPair Then settings.SharedOncePerPair = True
             settings.Validate()
             Dim runtime = VrRuntime.Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
             Dim layers = VrLayerPreferences.Load(context).Bypasses
@@ -257,6 +262,7 @@ Public Class VrSession
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
                 "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+                "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
                 "render_scale=" & settings.VrRenderScale, "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
@@ -264,7 +270,7 @@ Public Class VrSession
             Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
-            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(scene.Width, scene.Height, stereo).Concat(options.GraphicsChanges).ToList(),
+            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections).Concat(options.GraphicsChanges).ToList(),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
@@ -273,6 +279,7 @@ Public Class VrSession
             If options.Background Then start.Environment("F12020VR_LAB_BACKGROUND") = "1"
             If options.LabCapture Then start.Environment("F12020VR_LAB_CAPTURE") = "1"
             If settings.SkipIntroVideos Then start.Environment("F12020VR_SKIP_MOVIES") = "1"
+            If stereo AndAlso settings.SharedOncePerPair Then start.Environment("F12020VR_SHARED_ONCE_PER_PAIR") = "1"
             start.Environment("F12020VR_DIAGNOSTICS") = If(settings.DiagnosticLogging OrElse options.Diagnostics OrElse options.Research, "1", "0")
             start.Environment("F12020VR_LOG_DIR") = logFolder
             start.Environment("XR_RUNTIME_JSON") = runtime.ManifestPath

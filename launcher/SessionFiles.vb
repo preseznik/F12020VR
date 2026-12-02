@@ -147,7 +147,7 @@ Public Class SessionFiles
 
     ' The display of a VR session: F1 2020 windowed at the chosen size, without VSync (the headset paces frames).
     ' displayMode 0 = windowed, 1 = fullscreen, 2 = windowed fullscreen (F1_2020.exe's telemetry formatter at 228353).
-    Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False) As IReadOnlyList(Of GraphicsChange)
+    Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False, Optional lighterReflections As Boolean = False) As IReadOnlyList(Of GraphicsChange)
         Dim number = Function(value As Integer) value.ToString(Globalization.CultureInfo.InvariantCulture)
         Dim changes As New List(Of GraphicsChange) From {Change("graphics_card/resolution", "displayMode", "0"), Change("graphics_card/resolution", "width", number(width)),
                 Change("graphics_card/resolution", "height", number(height)), Change("graphics_card/resolution", "vsync", "false"),
@@ -158,6 +158,15 @@ Public Class SessionFiles
             ' would mix the eyes, and dynamic resolution would change each eye's sharpness (ProJict 56032356).
             changes.AddRange({Change("antialiasing", "taa", "false"), Change("antialiasing", "dlss", "false"), Change("antialiasing", "checkerboard", "false"),
                               Change("postprocess", "motionBlur", "false"), Change("dynamicresolution_enabled", "value", "false")})
+            If lighterReflections Then
+                ' Graphics > Performance: the game's own cheaper modes (F1_2020_dx12.exe 128ecb0 / 128efe0 parse them). The
+                ' reflection cube renders one face per frame at half resolution instead of six at double, the environment
+                ' map and the two mirrors alternate frames, and the mirrors drop their high-detail, crowd and particles.
+                changes.AddRange({Change("vehicle_reflections", "cubeMapUpdateMode", "oneFacePerFrame"), Change("vehicle_reflections", "cubeMapScale", "1.0"),
+                                  Change("vehicle_reflections", "envMapUpdateMode", "alternate"), Change("vehicle_reflections", "envMapScale", "1.0"),
+                                  Change("mirrors", "mirrorsUpdateMode", "alternate"), Change("mirrors", "highDetailMirrors", "false"),
+                                  Change("mirrors", "crowdInMirrors", "false"), Change("mirrors", "particlesInMirrors", "false")})
+            End If
         End If
         Return changes
     End Function

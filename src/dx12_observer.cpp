@@ -5,10 +5,12 @@
 #include "background_play.h"
 #include "cockpit_vr.h"
 #include "dx12_draw_recorder.h"
+#include "dx12_frame_map.h"
 #include "hud_redirect.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
+#include <d3d12sdklayers.h>
 #include <MinHook.h>
 #include <bcrypt.h>
 #include <wrl/client.h>
@@ -32,10 +34,13 @@ constexpr char SupportedSha256[]="5fd6ac64158a5ffd2d001a4238365e4ac3749a496f150e
 struct State {
     std::mutex mutex,logMutex;
     FILE* log{}; // Kept open until process exit; never closed under the loader lock.
-    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{},drawRecorder{};
+    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{},drawRecorder{},frameMap{};
     // Each observed swapchain and the command queue it was created on (the queue its Present runs on).
     std::unordered_map<IDXGISwapChain*,ComPtr<ID3D12CommandQueue>> chains;
     ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12InfoQueue> infoQueue; // research: the D3D12 debug layer's messages
+    UINT64 infoSeen{};
+    unsigned infoLogged{};
     std::atomic_uint32_t swapchains{},presents{},resizes{},failedPresents{},width{},height{},focusReturns{};
     LARGE_INTEGER frequency{},lastPresent{};
     HWND previousForeground{},gameWindow{};
@@ -89,6 +94,7 @@ void Initialize() {
         state.vr=Flag(L"F12020VR_ACTIVE");
         state.labBackground=Flag(L"F12020VR_LAB_BACKGROUND");
         state.drawRecorder=drawrecorder::Requested();
+        state.frameMap=framemap::Requested();
         wchar_t host[32768]{};
         const auto length=GetModuleFileNameW(nullptr,host,32768);
         const auto hash=length && length<32768 ? FileHash(host) : std::string{};
@@ -107,6 +113,16 @@ void Initialize() {
             unsigned(state.enabled),unsigned(state.vr),unsigned(state.supported),unsigned(state.labBackground),hash.c_str());
         if(!state.supported) { Log("Unsupported executable: every instrumentation refused; dxgi exports remain pass-through"); return; }
         if(backgroundplay::Requested()) backgroundplay::Install(Log);
+        // Research (F12020VR_RESEARCH_D3D12_DEBUG=1): the D3D12 debug layer, enabled before the game creates its device.
+        if(Flag(L"F12020VR_RESEARCH_D3D12_DEBUG")) {
+            using DebugFn=HRESULT (WINAPI*)(REFIID,void**);
+            const HMODULE d3d12=LoadLibraryW(L"d3d12.dll");
+            const auto getDebug=d3d12 ? reinterpret_cast<DebugFn>(GetProcAddress(d3d12,"D3D12GetDebugInterface")) : nullptr;
+            ComPtr<ID3D12Debug> debug;
+            const bool enabled=getDebug && SUCCEEDED(getDebug(IID_PPV_ARGS(&debug)));
+            if(enabled) debug->EnableDebugLayer();
+            Log("Research: D3D12 debug layer enabled=%u",unsigned(enabled));
+        }
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);
@@ -139,6 +155,7 @@ void BeforePresent(IDXGISwapChain* chain,UINT flags) noexcept {
         auto& state=GetState();
         if(flags&DXGI_PRESENT_TEST) return;
         if(state.drawRecorder && Observed(chain)) drawrecorder::OnPresent();
+        if(state.frameMap && Observed(chain)) framemap::OnPresent();
         if(!state.vr) return;
         ComPtr<ID3D12CommandQueue> queue;
         {
@@ -181,6 +198,21 @@ void AfterPresent(IDXGISwapChain* chain,HRESULT result,UINT interval,UINT flags)
             count,chain,interval,flags,result,elapsed,unsigned(foreground==GetCurrentProcessId()));
     }
     if(count<=600) ReturnFocus(chain);
+    // Research: new debug-layer errors, every 600 frames (at most 60 lines).
+    if(state.infoQueue && count%600==0 && state.infoLogged<60) {
+        const UINT64 stored=state.infoQueue->GetNumStoredMessages();
+        for(UINT64 i=state.infoSeen;i<stored && state.infoLogged<60;++i) {
+            SIZE_T length{};
+            if(FAILED(state.infoQueue->GetMessage(i,nullptr,&length)) || !length || length>65536) continue;
+            std::string storage(length,char{});
+            auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+            if(FAILED(state.infoQueue->GetMessage(i,message,&length))) continue;
+            if(message->Severity!=D3D12_MESSAGE_SEVERITY_ERROR && message->Severity!=D3D12_MESSAGE_SEVERITY_CORRUPTION) continue;
+            ++state.infoLogged;
+            Log("D3D12 debug layer: id=%d %.400s",int(message->ID),message->pDescription);
+        }
+        state.infoSeen=stored;
+    }
 }
 
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain,UINT interval,UINT flags) {
@@ -234,12 +266,26 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
     }
     if(state.chains.insert_or_assign(chain,queue).second) ++state.swapchains;
     state.queue=queue;
+    if(Flag(L"F12020VR_RESEARCH_D3D12_DEBUG") && !state.infoQueue) {
+        ComPtr<ID3D12Device> debugDevice;
+        if(SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&debugDevice))) && SUCCEEDED(debugDevice.As(&state.infoQueue))) {
+            state.infoQueue->SetMessageCountLimit(4096);
+            state.infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR,FALSE);
+            state.infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION,FALSE);
+            // The game's own GPU profiler resolves queries it never performed (popProfile lists), from the start.
+            D3D12_MESSAGE_ID hidden[]={static_cast<D3D12_MESSAGE_ID>(1319)};
+            D3D12_INFO_QUEUE_FILTER filter{}; filter.DenyList.NumIDs=1; filter.DenyList.pIDList=hidden;
+            state.infoQueue->AddStorageFilterEntries(&filter);
+        }
+        Log("Research: D3D12 info queue=%u",unsigned(state.infoQueue!=nullptr));
+    }
     {
         ComPtr<ID3D12Device> d3d12;
         if(SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&d3d12)))) {
-            // Research and the HUD panel hook the same command list methods: the research recorder wins.
-            if(state.drawRecorder) drawrecorder::Install(d3d12.Get(),chain,Log);
-            else if(state.vr && cockpit::Requested()) hudredirect::Install(d3d12.Get(),chain,Log);
+            // Research and the HUD panel hook the same command list methods: research wins.
+            if(state.frameMap) framemap::Install(d3d12.Get(),queue.Get(),chain,Log);
+            else if(state.drawRecorder) drawrecorder::Install(d3d12.Get(),chain,Log);
+            else if(state.vr && cockpit::Requested()) hudredirect::Install(d3d12.Get(),queue.Get(),chain,Log);
         }
     }
     DXGI_SWAP_CHAIN_DESC desc{};

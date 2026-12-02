@@ -12,12 +12,22 @@ namespace f12020vr::hudredirect {
 using Logger=void (*)(const char*,...);
 // When the game's swapchain is attached. Hooks pipeline and render-target-view creation and the command lists'
 // OMSetRenderTargets and SetPipelineState; nothing changes while no target is set.
-bool Install(ID3D12Device* device,IDXGISwapChain* chain,Logger log) noexcept;
+// With F12020VR_SHARED_ONCE_PER_PAIR=1 it also classifies every command list by the render targets it binds and may
+// leave shared ones out of a frame's ExecuteCommandLists (SetSkipShared).
+bool Install(ID3D12Device* device,ID3D12CommandQueue* queue,IDXGISwapChain* chain,Logger log) noexcept;
 // After ResizeBuffers: the swapchain's new buffers.
 void RefreshBackBuffers(IDXGISwapChain* chain) noexcept;
 // The Present thread: the RTV (R8G8B8A8_UNORM, the back buffer's size, in RENDER_TARGET) the HUD draws into from the
 // next recorded frame on, or a null handle to leave the back buffer alone (menus and the virtual screen keep their UI).
 void SetTarget(D3D12_CPU_DESCRIPTOR_HANDLE target) noexcept;
+// Graphics > Performance "shared work once per stereo pair" (F12020VR_SHARED_ONCE_PER_PAIR=1): command lists that bind
+// only shared render targets (shadow maps, mirrors, the reflection cube: anything but the back buffer's size and its
+// halvings) are left out of the game queue's submissions while skip is set, so the right eye's frame
+// reuses the left one's shadows, mirrors and reflections.
+bool SharedRequested() noexcept;
+void SetSkipShared(bool skip) noexcept;
+// Diagnostics: lists submitted and lists left out since the last call.
+void TakeSharedCounts(unsigned& submitted,unsigned& skipped) noexcept;
 // Diagnostics: switched binds and twin pipelines since the start.
 unsigned Redirects() noexcept;
 unsigned Twins() noexcept;

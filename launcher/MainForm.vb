@@ -17,6 +17,9 @@ Public Class MainForm
     Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving (intro videos, menus and loading screens stay on the flat screen)", .AutoSize = True}
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly skipVideos As New CheckBox With {.Name = "SkipIntroVideos", .Text = "Skip the intro logos and transition videos", .AutoSize = True}
+    Private ReadOnly lighterReflections As New CheckBox With {.Name = "LighterReflections", .Text = "Lighter mirrors and car reflections", .AutoSize = True}
+    Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Shadows, mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
+    Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
     Private hudDistance As ValueSlider
     Private hudSize As ValueSlider
@@ -75,12 +78,17 @@ Public Class MainForm
         state.Margin = New Padding(0, 0, 0, 12)
         layout.Controls.Add(state, 0, 1)
 
-        Dim page As New Panel With {.Dock = DockStyle.Fill, .AutoScroll = True}
-        Dim body = LauncherLayout.Stack()
-        BuildGame(body) : BuildVr(body) : BuildHud(body) : BuildDiagnostics(body)
-        page.Controls.Add(body)
-        layout.Controls.Add(page, 0, 2)
-        headers.AddRange(FindHeaders(body))
+        ' Tabs (General, Graphics with Resolution and Performance, HUD); each page scrolls on its own.
+        Dim general = AddTabPage(tabs, "General")
+        BuildGame(general) : BuildVr(general) : BuildDiagnostics(general)
+        Dim graphicsTabs As New ModernTabs With {.Name = "GraphicsTabs", .Dock = DockStyle.Fill}
+        Dim graphicsPage As New TabPage("Graphics") With {.Name = "GraphicsPage", .UseVisualStyleBackColor = False, .Padding = New Padding(6)}
+        graphicsPage.Controls.Add(graphicsTabs) : tabs.TabPages.Add(graphicsPage)
+        BuildResolution(AddTabPage(graphicsTabs, "Resolution"))
+        BuildPerformance(AddTabPage(graphicsTabs, "Performance"))
+        BuildHud(AddTabPage(tabs, "HUD"))
+        layout.Controls.Add(tabs, 0, 2)
+        headers.AddRange(FindHeaders(tabs))
         NewFeatures.Apply(layout)
         For Each heading In headers
             AddHandler heading.CollapsedChanged, Sub() collapsedSectionTitles = WindowPreferences.JoinSections(headers.Where(Function(h) h.Collapsed).Select(Function(h) h.Title))
@@ -158,6 +166,19 @@ Public Class MainForm
         LauncherLayout.Field(section, "3D", stereo)
         skipVideos.Checked = settings.SkipIntroVideos
         LauncherLayout.Field(section, "Videos", skipVideos)
+    End Sub
+
+    ' A tab page with its own scrolling stack of sections.
+    Private Shared Function AddTabPage(owner As TabControl, title As String) As VerticalStack
+        Dim page As New TabPage(title) With {.Name = title.Replace(" ", "") & "Page", .UseVisualStyleBackColor = False, .Padding = New Padding(12), .AutoScroll = True}
+        Dim body = LauncherLayout.Stack()
+        page.Controls.Add(body) : owner.TabPages.Add(page)
+        Return body
+    End Function
+
+    ' Graphics > Resolution: the 3D render size and the flat screen's window.
+    Private Sub BuildResolution(body As Control)
+        Dim section = LauncherLayout.Section(body, "Resolution")
         For Each item In LauncherSettings.VrRenderScales
             scaleChoice.Items.Add(item & "%")
         Next
@@ -175,6 +196,19 @@ Public Class MainForm
         LauncherLayout.Field(section, "Game window", windowChoice)
         section.Controls.Add(New Label With {.Name = "VrWindowNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
             .Text = "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."})
+    End Sub
+
+    ' Graphics > Performance: optional, each trades looks for frame rate in 3D (docs/research/performance.md).
+    Private Sub BuildPerformance(body As Control)
+        Dim section = LauncherLayout.Section(body, "Performance")
+        lighterReflections.Checked = settings.LighterReflections
+        LauncherLayout.Field(section, "Reflections", lighterReflections)
+        section.Controls.Add(New Label With {.Name = "LighterReflectionsNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "The car's reflections update one side per frame at half resolution, the mirrors take turns and drop crowd, particles and extra detail. Mirrors and reflections are the most expensive part of each frame in 3D."})
+        sharedOncePerPair.Checked = settings.SharedOncePerPair
+        LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
+        section.Controls.Add(New Label With {.Name = "SharedOncePerPairNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "Each stereo pair is two game frames. With this on, the shadows, mirrors and car reflections are drawn on the first frame only and the second eye reuses them (5 ms old)."})
     End Sub
 
     ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
@@ -206,6 +240,8 @@ Public Class MainForm
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
         settings.VrStereo = stereo.Checked
         settings.SkipIntroVideos = skipVideos.Checked
+        settings.LighterReflections = lighterReflections.Checked
+        settings.SharedOncePerPair = sharedOncePerPair.Checked
         settings.HudFollow = hudFollow.Checked
         settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value

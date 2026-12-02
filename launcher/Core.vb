@@ -223,6 +223,11 @@ Public Class LauncherSettings
     Public Property ToggleVrModifiers As Integer
     ' "normal" (F1 2020's menus). Direct sessions (benchmark-driven) are added with their research.
     Public Property LaunchMode As String = "normal"
+    ' Graphics > Performance (3D sessions, off by default: each trades looks for frame rate).
+    ' The game's own cheaper modes for the car's reflection cube, its environment map and the mirrors (journaled).
+    Public Property LighterReflections As Boolean
+    ' Shadows, mirrors and reflections rendered on the left eye's frame of each stereo pair only (experimental).
+    Public Property SharedOncePerPair As Boolean
     ' VR sessions skip the intro logos and the transition videos (src/video_playback.h); the menus' own videos stay.
     Public Property SkipIntroVideos As Boolean = True
     ' VR field of view and helmet view, as in DIRT3VR (#16a86c75, #47d16d40).

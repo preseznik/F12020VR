@@ -166,6 +166,8 @@ Public Class VerticalStack
                 If collapsedHidden.Remove(child) Then child.Visible = True
                 Dim width = Math.Max(1, ClientSize.Width - Padding.Horizontal - child.Margin.Horizontal)
                 ' A control marked new keeps its own width, so its "*new*" fits beside it (OnPaint).
+                ' An auto-sized label wraps at the stack's width instead of running past it.
+                If TypeOf child Is Label AndAlso child.AutoSize AndAlso TypeOf child IsNot LinkLabel AndAlso child.MaximumSize.Width <> width Then child.MaximumSize = New Size(width, 0)
                 Dim fixedWidth = TypeOf child Is Button OrElse TypeOf child Is LinkLabel OrElse NewFeatures.IsMarked(child)
                 child.SetBounds(Padding.Left + child.Margin.Left, y + child.Margin.Top, If(fixedWidth, Math.Min(width, child.PreferredSize.Width), width), child.Height)
                 If (TypeOf child Is Label AndAlso child.AutoSize) OrElse TypeOf child Is Button OrElse TypeOf child Is FlowLayoutPanel Then
