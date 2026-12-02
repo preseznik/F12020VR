@@ -54,6 +54,7 @@ struct ScreenState {
     bool stereo{};
     std::optional<XrRuntime::Frame> pair;
     unsigned expectEye{};
+    unsigned sharedSkipEye{}; // Graphics > Performance: the eye whose frame leaves the shared work out this pair
     uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
     bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
     // The monitor shows the left eye only: its frame is kept here and put back into the right eye's back buffer.
@@ -234,8 +235,12 @@ void PublishEye(ScreenState& state,unsigned eye) {
     request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
     cockpit::Publish(request);
     state.expectEye=eye; state.expectId=request.id;
-    // The right eye's frame reuses the left one's shadows, mirrors and reflections (Graphics > Performance).
-    hudredirect::SetSkipShared(eye==1);
+    // Graphics > Performance: one game frame of each pair reuses the other's mirrors and reflections. The skipped eye
+    // alternates by pair, so the frames that render them (0, 3, 4, 7, 8, ...) meet every phase of the game's own
+    // alternating modes (mirrors every other frame, one cube face or axis per frame); skipping the same eye every pair
+    // would freeze a mirror or half the cube faces.
+    if(eye==0) state.sharedSkipEye^=1u;
+    hudredirect::SetSkipShared(eye==state.sharedSkipEye);
 }
 
 // One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main

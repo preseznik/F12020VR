@@ -226,7 +226,7 @@ Public Class LauncherSettings
     ' Graphics > Performance (3D sessions, off by default: each trades looks for frame rate).
     ' The game's own cheaper modes for the car's reflection cube, its environment map and the mirrors (journaled).
     Public Property LighterReflections As Boolean
-    ' Shadows, mirrors and reflections rendered on the left eye's frame of each stereo pair only (experimental).
+    ' Mirrors and reflections rendered on one game frame of each stereo pair only (experimental; shadows always render).
     Public Property SharedOncePerPair As Boolean
     ' VR sessions skip the intro logos and the transition videos (src/video_playback.h); the menus' own videos stay.
     Public Property SkipIntroVideos As Boolean = True

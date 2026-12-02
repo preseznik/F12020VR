@@ -21,9 +21,10 @@ void RefreshBackBuffers(IDXGISwapChain* chain) noexcept;
 // next recorded frame on, or a null handle to leave the back buffer alone (menus and the virtual screen keep their UI).
 void SetTarget(D3D12_CPU_DESCRIPTOR_HANDLE target) noexcept;
 // Graphics > Performance "shared work once per stereo pair" (F12020VR_SHARED_ONCE_PER_PAIR=1): command lists that bind
-// only shared render targets (shadow maps, mirrors, the reflection cube: anything but the back buffer's size and its
-// halvings) are left out of the game queue's submissions while skip is set, so the right eye's frame
-// reuses the left one's shadows, mirrors and reflections.
+// only shared colour targets (mirrors, the reflection cube: anything but the back buffer's size and its halvings) are
+// left out of the game queue's submissions while skip is set, so that frame reuses the other eye's mirrors and
+// reflections. Shadow maps (square depth-only binds of 1024 and up) always render: their cascades follow each frame's
+// camera.
 bool SharedRequested() noexcept;
 void SetSkipShared(bool skip) noexcept;
 // Diagnostics: lists submitted and lists left out since the last call.

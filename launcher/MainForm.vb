@@ -18,7 +18,7 @@ Public Class MainForm
     Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly skipVideos As New CheckBox With {.Name = "SkipIntroVideos", .Text = "Skip the intro logos and transition videos", .AutoSize = True}
     Private ReadOnly lighterReflections As New CheckBox With {.Name = "LighterReflections", .Text = "Lighter mirrors and car reflections", .AutoSize = True}
-    Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Shadows, mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
+    Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
     Private hudDistance As ValueSlider
@@ -208,7 +208,7 @@ Public Class MainForm
         sharedOncePerPair.Checked = settings.SharedOncePerPair
         LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
         section.Controls.Add(New Label With {.Name = "SharedOncePerPairNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Each stereo pair is two game frames. With this on, the shadows, mirrors and car reflections are drawn on the first frame only and the second eye reuses them (5 ms old)."})
+            .Text = "Each stereo pair is two game frames. With this on, the mirrors and car reflections are drawn on one of them and the other eye reuses them (5 ms old). Shadows are always drawn for each eye."})
     End Sub
 
     ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.

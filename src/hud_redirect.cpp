@@ -3,6 +3,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
@@ -34,7 +35,11 @@ ResetFn realReset{};
 ExecuteFn realExecute{};
 
 // Shared work once per stereo pair: each command list's render targets, classified while the game records it.
-enum : uint8_t { PerView=1, SharedTarget=2, Compute=4 };
+// ShadowMap: a square depth target of at least 1024x1024 bound with no colour target (the sun's 4096x4096 cascades,
+// spot and night shadows). The cascades are fitted to each frame's camera, so maps drawn for the other eye's frame would
+// land shadows elsewhere (lab of 2026-12-02: a depth-only 4096x4096 list was being left out): a list with such a bind
+// always runs. Smaller depth-only binds (the mirrors' 512x192 depth) stay shared.
+enum : uint8_t { PerView=1, SharedTarget=2, Compute=4, ShadowMap=8 };
 bool sharedEnabled{};
 std::atomic<bool> skipShared{};
 std::atomic<UINT> backWidth{},backHeight{};
@@ -42,10 +47,20 @@ ID3D12CommandQueue* gameQueue{};
 std::shared_mutex targetMutex;
 std::unordered_map<SIZE_T,ID3D12Resource*> targetViews; // every RTV and DSV handle
 std::mutex classMutex;
-std::unordered_map<const void*,uint8_t> listClasses;
+// A list's marks and, for diagnostics, the first distinct shared targets it bound (size, format, depth-only).
+struct SharedBind { UINT width{},height{}; DXGI_FORMAT format{}; bool depthOnly{}; };
+struct ListClass {
+    uint8_t marks{}; uint8_t binds{}; SharedBind bound[4]{};
+    void Add(const SharedBind& bind) noexcept {
+        for(uint8_t i=0;i<binds;++i) if(bound[i].width==bind.width && bound[i].height==bind.height && bound[i].format==bind.format && bound[i].depthOnly==bind.depthOnly) return;
+        if(binds<4) bound[binds++]=bind;
+    }
+};
+std::unordered_map<const void*,ListClass> listClasses;
 std::atomic<unsigned> listsSubmitted{},listsSkipped{},listsLogged{};
+constexpr unsigned LoggedLists=160; // diagnostics: lists described on the first skipping frames
 // Per recording thread: the list being classified and its marks, stored when the list is closed or the thread moves on.
-struct ListMarks { const void* list{}; uint8_t marks{}; };
+struct ListMarks { const void* list{}; ListClass found{}; };
 thread_local ListMarks listMarks;
 
 Logger logger{};
@@ -80,18 +95,22 @@ ID3D12PipelineState* Twin(ID3D12PipelineState* pso) {
 
 void StoreMarks() {
     auto& current=listMarks;
-    if(!current.list || !current.marks) { current={}; return; }
+    if(!current.list || !current.found.marks) { current={}; return; }
     std::lock_guard lock(classMutex);
-    listClasses[current.list]|=current.marks;
+    auto& stored=listClasses[current.list];
+    for(uint8_t i=0;i<current.found.binds;++i) stored.Add(current.found.bound[i]);
+    stored.marks|=current.found.marks;
     current={};
 }
-void Mark(const void* list,uint8_t marks) {
+void Mark(const void* list,uint8_t marks,const D3D12_RESOURCE_DESC* shared=nullptr,bool depthOnly=false) {
     if(listMarks.list!=list) { StoreMarks(); listMarks.list=list; }
-    listMarks.marks|=marks;
+    auto& found=listMarks.found;
+    found.marks|=marks;
+    if(shared && listsLogged.load(std::memory_order_relaxed)<LoggedLists)
+        found.Add({static_cast<UINT>(shared->Width),shared->Height,shared->Format,depthOnly});
 }
 // The back buffer's size and its halvings (to 1/64) are the view's own targets; anything else is shared.
-uint8_t TargetClass(ID3D12Resource* resource) noexcept {
-    const auto desc=resource->GetDesc();
+uint8_t TargetClass(const D3D12_RESOURCE_DESC& desc) noexcept {
     const UINT width=backWidth.load(std::memory_order_relaxed),height=backHeight.load(std::memory_order_relaxed);
     if(!width || !height) return PerView;
     for(UINT shift=0;shift<=6;++shift) {
@@ -196,14 +215,21 @@ void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue,UINT count,ID3D12Comman
         std::lock_guard lock(classMutex);
         for(UINT i=0;i<count;++i) {
             const auto found=listClasses.find(lists[i]);
-            const uint8_t marks=found!=listClasses.end() ? found->second : 0;
-            // Lists that bind only shared targets (mirrors, the reflection cube): their compute is those views' own
-            // (lab of 2026-12-02: four such lists a frame, each with dispatches). Lists that touch a view-sized target stay.
-            const bool skip=(marks&SharedTarget) && !(marks&PerView);
-            // Diagnostics: the first lists' classes on skipping frames (view, shared, compute).
-            if(logger && listsLogged.fetch_add(1)<160)
-                logger("Shared work: list=%p view=%u shared=%u compute=%u skipped=%u",static_cast<void*>(lists[i]),unsigned((marks&PerView)!=0),
-                       unsigned((marks&SharedTarget)!=0),unsigned((marks&Compute)!=0),unsigned(skip));
+            const ListClass info=found!=listClasses.end() ? found->second : ListClass{};
+            const uint8_t marks=info.marks;
+            // Lists that bind only shared targets (mirrors, the reflection cube; their compute is those views' own).
+            // Lists that touch a view-sized target or a shadow map stay.
+            const bool skip=(marks&SharedTarget) && !(marks&(PerView|ShadowMap));
+            // Diagnostics: the first lists' classes on skipping frames, with the first shared target they bound.
+            if(logger && listsLogged.fetch_add(1)<LoggedLists) {
+                char binds[160]{}; int used=0;
+                for(uint8_t b=0;b<info.binds && used>=0 && used<int(sizeof binds);++b)
+                    used+=std::snprintf(binds+used,sizeof binds-used," %ux%u/%u%s",info.bound[b].width,info.bound[b].height,
+                                        unsigned(info.bound[b].format),info.bound[b].depthOnly ? "/depth-only" : "");
+                logger("Shared work: list=%p view=%u shared=%u shadow_map=%u compute=%u skipped=%u shared_targets:%s",
+                       static_cast<void*>(lists[i]),unsigned((marks&PerView)!=0),unsigned((marks&SharedTarget)!=0),
+                       unsigned((marks&ShadowMap)!=0),unsigned((marks&Compute)!=0),unsigned(skip),binds);
+            }
             if(skip) continue;
             kept[keptCount++]=lists[i];
         }
@@ -216,8 +242,14 @@ void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue,UINT count,ID3D12Comman
 void STDMETHODCALLTYPE SetTargets(ID3D12GraphicsCommandList* list,UINT count,const D3D12_CPU_DESCRIPTOR_HANDLE* targets,BOOL single,const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
     const SIZE_T hud=target.load(std::memory_order_relaxed);
     if(sharedEnabled) try {
+        const bool depthOnly=!count && depth;
         ID3D12Resource* bound=count && targets ? TargetView(targets[0].ptr) : (depth ? TargetView(depth->ptr) : nullptr);
-        if(bound) Mark(list,TargetClass(bound));
+        if(bound) {
+            const auto desc=bound->GetDesc();
+            const uint8_t kind=TargetClass(desc);
+            const bool shadow=kind==SharedTarget && depthOnly && desc.Width==desc.Height && desc.Width>=1024;
+            Mark(list,shadow ? uint8_t(kind|ShadowMap) : kind,kind==SharedTarget ? &desc : nullptr,depthOnly);
+        }
     } catch(...) { }
     auto& state=threadState;
     if(state.list!=list) state={list,false,nullptr};

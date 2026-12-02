@@ -18,13 +18,21 @@ constexpr unsigned Frames=3,SlotsPerFrame=128,MaxSubmissions=SlotsPerFrame/2;
 
 // A render target key: width, height, format, depth only.
 using TargetKey=std::tuple<UINT,UINT,DXGI_FORMAT,bool>;
+// g_scene (cbuffer b4, space 0: every scene shader's camera, docs/research/camera-constants.md): where a root signature
+// takes it, as a root CBV or inside a descriptor table.
+struct SceneSlot { int cbv=-1,table=-1; UINT tableOffset{}; UINT params{}; };
+// A bound g_scene's camera, read from the buffer at submission: cameraPosition (+880) and nearAndFarParams (+896).
+struct SceneCamera { float x{},y{},z{},nearValue{},farValue{}; };
 struct ListStats {
     unsigned draws{},dispatches{},indirect{},binds{};
     std::map<TargetKey,unsigned> targets; // draws per render target
     TargetKey current{};
     bool haveTarget{};
+    const void* graphicsRoot{}; const void* computeRoot{};
+    unsigned sceneCbvBinds{},sceneTableBinds{},otherRootBinds{};
+    std::vector<D3D12_GPU_VIRTUAL_ADDRESS> scenes; // distinct root-CBV g_scene addresses, in bind order (at most 8)
 };
-struct Submission { unsigned frame,index; ID3D12CommandQueue* queue; bool timed; std::vector<ListStats> lists; };
+struct Submission { unsigned frame,index; ID3D12CommandQueue* queue; bool timed; std::vector<ListStats> lists; std::vector<SceneCamera> cameras; unsigned unreadable{}; };
 
 using CreateViewFn=void (STDMETHODCALLTYPE*)(ID3D12Device*,ID3D12Resource*,const void*,D3D12_CPU_DESCRIPTOR_HANDLE);
 using DrawFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,UINT,UINT,UINT);
@@ -33,6 +41,11 @@ using DispatchFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,UINT,
 using IndirectFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,ID3D12CommandSignature*,UINT,ID3D12Resource*,UINT64,ID3D12Resource*,UINT64);
 using SetTargetsFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,const D3D12_CPU_DESCRIPTOR_HANDLE*,BOOL,const D3D12_CPU_DESCRIPTOR_HANDLE*);
 using ExecuteFn=void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*,UINT,ID3D12CommandList* const*);
+using CreateRootFn=HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*,UINT,const void*,SIZE_T,REFIID,void**);
+using SetRootFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,ID3D12RootSignature*);
+using SetCbvFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,D3D12_GPU_VIRTUAL_ADDRESS);
+using SetTableFn=void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,D3D12_GPU_DESCRIPTOR_HANDLE);
+using MapFn=HRESULT (STDMETHODCALLTYPE*)(ID3D12Resource*,UINT,const D3D12_RANGE*,void**);
 CreateViewFn realCreateRtv{},realCreateDsv{};
 DrawFn realDraw{};
 DrawIndexedFn realDrawIndexed{};
@@ -40,11 +53,22 @@ DispatchFn realDispatch{};
 IndirectFn realIndirect{};
 SetTargetsFn realSetTargets{};
 ExecuteFn realExecute{};
+CreateRootFn realCreateRoot{};
+SetRootFn realSetGraphicsRoot{},realSetComputeRoot{};
+SetCbvFn realSetGraphicsCbv{},realSetComputeCbv{};
+SetTableFn realSetGraphicsTable{},realSetComputeTable{};
+MapFn realMap{};
 
 Logger logger{};
 std::mutex mutex;
 std::unordered_map<SIZE_T,ID3D12Resource*> views; // RTV and DSV handles
 std::unordered_map<const void*,ListStats> lists;
+std::unordered_map<const void*,SceneSlot> rootSlots; // root signature -> where it takes g_scene
+unsigned rootsLogged{};
+// Mapped buffers (CPU-visible heaps): GPU address range -> CPU pointer, so a bound g_scene can be read.
+struct Mapped { D3D12_GPU_VIRTUAL_ADDRESS start{}; UINT64 size{}; const uint8_t* cpu{}; };
+std::map<D3D12_GPU_VIRTUAL_ADDRESS,Mapped> mapped;
+unsigned mapsSeen{};
 std::vector<Submission> submissions;
 std::atomic<int> phase{}; // 0 waiting, 1 recording, 2 done
 std::atomic<unsigned> frame{};
@@ -71,6 +95,110 @@ void CountDraw(const void* list) {
     auto& stats=lists[list];
     ++stats.draws;
     if(stats.haveTarget) ++stats.targets[stats.current];
+}
+
+// The root signature's g_scene slot (b4, space 0), from its serialized blob.
+SceneSlot FindSceneSlot(const void* blob,SIZE_T size) {
+    SceneSlot slot;
+    using DeserializeFn=HRESULT (WINAPI*)(LPCVOID,SIZE_T,REFIID,void**);
+    static const auto deserialize=reinterpret_cast<DeserializeFn>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"),"D3D12CreateVersionedRootSignatureDeserializer"));
+    ComPtr<ID3D12VersionedRootSignatureDeserializer> reader;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc{};
+    if(!deserialize || FAILED(deserialize(blob,size,IID_PPV_ARGS(&reader))) || FAILED(reader->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&desc)) || !desc) return slot;
+    const auto& root=desc->Desc_1_1;
+    slot.params=root.NumParameters;
+    for(UINT i=0;i<root.NumParameters;++i) {
+        const auto& param=root.pParameters[i];
+        if(param.ParameterType==D3D12_ROOT_PARAMETER_TYPE_CBV && param.Descriptor.ShaderRegister==4 && param.Descriptor.RegisterSpace==0) slot.cbv=int(i);
+        if(param.ParameterType!=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) continue;
+        UINT offset{};
+        for(UINT r=0;r<param.DescriptorTable.NumDescriptorRanges;++r) {
+            const auto& range=param.DescriptorTable.pDescriptorRanges[r];
+            if(range.OffsetInDescriptorsFromTableStart!=D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) offset=range.OffsetInDescriptorsFromTableStart;
+            const bool covers=range.RangeType==D3D12_DESCRIPTOR_RANGE_TYPE_CBV && range.RegisterSpace==0 && range.BaseShaderRegister<=4 &&
+                              (range.NumDescriptors==UINT_MAX || 4<range.BaseShaderRegister+range.NumDescriptors);
+            if(covers) { slot.table=int(i); slot.tableOffset=offset+4-range.BaseShaderRegister; }
+            if(range.NumDescriptors!=UINT_MAX) offset+=range.NumDescriptors;
+        }
+    }
+    return slot;
+}
+HRESULT STDMETHODCALLTYPE CreateRoot(ID3D12Device* device,UINT mask,const void* blob,SIZE_T size,REFIID riid,void** root) {
+    const HRESULT result=realCreateRoot(device,mask,blob,size,riid,root);
+    try {
+        if(SUCCEEDED(result) && root && *root) {
+            const auto slot=FindSceneSlot(blob,size);
+            std::lock_guard lock(mutex);
+            rootSlots[*root]=slot;
+            if(logger && rootsLogged<48) { ++rootsLogged; logger("Frame map: root signature %p params=%u g_scene cbv=%d table=%d+%u",*root,slot.params,slot.cbv,slot.table,slot.tableOffset); }
+        }
+    } catch(...) { }
+    return result;
+}
+HRESULT STDMETHODCALLTYPE Map(ID3D12Resource* resource,UINT subresource,const D3D12_RANGE* range,void** data) {
+    const HRESULT result=realMap(resource,subresource,range,data);
+    try {
+        if(SUCCEEDED(result) && data && *data && !subresource) {
+            const auto desc=resource->GetDesc();
+            if(desc.Dimension==D3D12_RESOURCE_DIMENSION_BUFFER) {
+                const auto start=resource->GetGPUVirtualAddress();
+                std::lock_guard lock(mutex);
+                if(start) { mapped[start]={start,desc.Width,static_cast<const uint8_t*>(*data)}; ++mapsSeen; }
+            }
+        }
+    } catch(...) { }
+    return result;
+}
+void STDMETHODCALLTYPE SetGraphicsRoot(ID3D12GraphicsCommandList* list,ID3D12RootSignature* root) {
+    if(Recording()) try { std::lock_guard lock(mutex); lists[list].graphicsRoot=root; } catch(...) { }
+    realSetGraphicsRoot(list,root);
+}
+void STDMETHODCALLTYPE SetComputeRoot(ID3D12GraphicsCommandList* list,ID3D12RootSignature* root) {
+    if(Recording()) try { std::lock_guard lock(mutex); lists[list].computeRoot=root; } catch(...) { }
+    realSetComputeRoot(list,root);
+}
+void NoteCbv(ID3D12GraphicsCommandList* list,bool graphics,UINT param,D3D12_GPU_VIRTUAL_ADDRESS address) {
+    std::lock_guard lock(mutex);
+    auto& stats=lists[list];
+    const auto found=rootSlots.find(graphics ? stats.graphicsRoot : stats.computeRoot);
+    if(found==rootSlots.end() || found->second.cbv!=int(param)) { ++stats.otherRootBinds; return; }
+    ++stats.sceneCbvBinds;
+    if(stats.scenes.size()<8 && std::find(stats.scenes.begin(),stats.scenes.end(),address)==stats.scenes.end()) stats.scenes.push_back(address);
+}
+void NoteTable(ID3D12GraphicsCommandList* list,bool graphics,UINT param) {
+    std::lock_guard lock(mutex);
+    auto& stats=lists[list];
+    const auto found=rootSlots.find(graphics ? stats.graphicsRoot : stats.computeRoot);
+    if(found!=rootSlots.end() && found->second.table==int(param)) ++stats.sceneTableBinds;
+}
+void STDMETHODCALLTYPE SetGraphicsCbv(ID3D12GraphicsCommandList* list,UINT param,D3D12_GPU_VIRTUAL_ADDRESS address) {
+    if(Recording()) try { NoteCbv(list,true,param,address); } catch(...) { }
+    realSetGraphicsCbv(list,param,address);
+}
+void STDMETHODCALLTYPE SetComputeCbv(ID3D12GraphicsCommandList* list,UINT param,D3D12_GPU_VIRTUAL_ADDRESS address) {
+    if(Recording()) try { NoteCbv(list,false,param,address); } catch(...) { }
+    realSetComputeCbv(list,param,address);
+}
+void STDMETHODCALLTYPE SetGraphicsTable(ID3D12GraphicsCommandList* list,UINT param,D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if(Recording()) try { NoteTable(list,true,param); } catch(...) { }
+    realSetGraphicsTable(list,param,table);
+}
+void STDMETHODCALLTYPE SetComputeTable(ID3D12GraphicsCommandList* list,UINT param,D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if(Recording()) try { NoteTable(list,false,param); } catch(...) { }
+    realSetComputeTable(list,param,table);
+}
+// A bound g_scene's camera at submission (the game has written it by then). Caller holds the mutex.
+bool ReadCamera(D3D12_GPU_VIRTUAL_ADDRESS address,SceneCamera& camera) {
+    auto found=mapped.upper_bound(address);
+    if(found==mapped.begin()) return false;
+    --found;
+    const auto& range=found->second;
+    if(address<range.start || address+912>range.start+range.size) return false;
+    const uint8_t* base=range.cpu+(address-range.start);
+    float position[4]{},nearFar[4]{};
+    memcpy(position,base+880,sizeof position); memcpy(nearFar,base+896,sizeof nearFar);
+    camera={position[0],position[1],position[2],nearFar[0],nearFar[1]};
+    return true;
 }
 
 void STDMETHODCALLTYPE CreateRtv(ID3D12Device* device,ID3D12Resource* resource,const void* desc,D3D12_CPU_DESCRIPTOR_HANDLE handle) {
@@ -123,6 +251,13 @@ void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue,UINT count,ID3D12Comman
             auto found=lists.find(commandLists[i]);
             submission.lists.push_back(found!=lists.end() ? found->second : ListStats{});
             if(found!=lists.end()) lists.erase(found); // a list is recorded again before its next execution
+            for(const auto address:submission.lists.back().scenes) {
+                SceneCamera camera;
+                if(!ReadCamera(address,camera)) { ++submission.unreadable; continue; }
+                const bool known=std::any_of(submission.cameras.begin(),submission.cameras.end(),[&](const SceneCamera& c) {
+                    return c.x==camera.x && c.y==camera.y && c.z==camera.z && c.nearValue==camera.nearValue && c.farValue==camera.farValue; });
+                if(!known && submission.cameras.size()<12) submission.cameras.push_back(camera);
+            }
         }
         slot=submission.frame*SlotsPerFrame+submission.index*2;
         submissions.push_back(std::move(submission));
@@ -164,6 +299,7 @@ void Report() {
     { std::lock_guard lock(mutex); recorded=submissions; }
     const double toMs=timestampFrequency ? 1000.0/double(timestampFrequency) : 0;
     logger("Frame map: %zu submissions over %u frames (timestamps on the game queue, %llu Hz)",recorded.size(),Frames,static_cast<unsigned long long>(timestampFrequency));
+    { std::lock_guard lock(mutex); logger("Frame map: root signatures=%zu mapped buffers=%zu (maps seen %u)",rootSlots.size(),mapped.size(),mapsSeen); }
     unsigned lines{};
     for(const auto& s:recorded) {
         if(lines>=700) break;
@@ -173,10 +309,11 @@ void Report() {
             if(stamps[base] && stamps[base+1]>=stamps[base]) gpu=double(stamps[base+1]-stamps[base])*toMs;
             if(s.index && stamps[base] && stamps[base-1] && stamps[base]>=stamps[base-1]) gapBefore=double(stamps[base]-stamps[base-1])*toMs;
         }
-        unsigned draws{},dispatches{},indirect{};
+        unsigned draws{},dispatches{},indirect{},sceneCbv{},sceneTable{},otherRoot{};
         std::map<TargetKey,unsigned> targets;
         for(const auto& list:s.lists) {
             draws+=list.draws; dispatches+=list.dispatches; indirect+=list.indirect;
+            sceneCbv+=list.sceneCbvBinds; sceneTable+=list.sceneTableBinds; otherRoot+=list.otherRootBinds;
             for(const auto& [key,count]:list.targets) targets[key]+=count;
         }
         std::string text;
@@ -195,6 +332,16 @@ void Report() {
         logger("  f=%u sub=%u queue=%s lists=%zu gpu_ms=%.3f gap_ms=%.3f draws=%u dispatches=%u indirect=%u targets%s",s.frame,s.index,
                s.queue==gameQueue ? "game" : "other",s.lists.size(),gpu,gapBefore,draws,dispatches,indirect,text.c_str());
         ++lines;
+        if(sceneCbv || sceneTable || !s.cameras.empty()) {
+            std::string cameras;
+            for(const auto& c:s.cameras) {
+                char item[96]{};
+                std::snprintf(item,sizeof(item)," (%.2f,%.2f,%.2f n=%.3g f=%.6g)",c.x,c.y,c.z,c.nearValue,c.farValue);
+                cameras+=item;
+            }
+            logger("    g_scene root_cbv_binds=%u table_binds=%u other_root_cbv=%u unreadable=%u cameras:%s",sceneCbv,sceneTable,otherRoot,s.unreadable,cameras.c_str());
+            ++lines;
+        }
     }
 }
 }
@@ -239,13 +386,21 @@ void Install(ID3D12Device* device,ID3D12CommandQueue* queue,IDXGISwapChain*,Logg
             ok=ok && (initialized==MH_OK || initialized==MH_ERROR_ALREADY_INITIALIZED);
             if(ok) {
                 auto** deviceTable=*reinterpret_cast<void***>(device);
-                ok=Hook(deviceTable[20],reinterpret_cast<void*>(&CreateRtv),reinterpret_cast<void**>(&realCreateRtv)) &&
+                ok=Hook(deviceTable[16],reinterpret_cast<void*>(&CreateRoot),reinterpret_cast<void**>(&realCreateRoot)) &&
+                   Hook((*reinterpret_cast<void***>(readback.Get()))[8],reinterpret_cast<void*>(&Map),reinterpret_cast<void**>(&realMap)) &&
+                   Hook(deviceTable[20],reinterpret_cast<void*>(&CreateRtv),reinterpret_cast<void**>(&realCreateRtv)) &&
                    Hook(deviceTable[21],reinterpret_cast<void*>(&CreateDsv),reinterpret_cast<void**>(&realCreateDsv)) &&
                    Hook((*reinterpret_cast<void***>(queue))[10],reinterpret_cast<void*>(&Execute),reinterpret_cast<void**>(&realExecute));
                 auto** table=*reinterpret_cast<void***>(markers[0].Get());
                 ok=ok && Hook(table[12],reinterpret_cast<void*>(&Draw),reinterpret_cast<void**>(&realDraw)) &&
                    Hook(table[13],reinterpret_cast<void*>(&DrawIndexed),reinterpret_cast<void**>(&realDrawIndexed)) &&
                    Hook(table[14],reinterpret_cast<void*>(&Dispatch),reinterpret_cast<void**>(&realDispatch)) &&
+                   Hook(table[29],reinterpret_cast<void*>(&SetComputeRoot),reinterpret_cast<void**>(&realSetComputeRoot)) &&
+                   Hook(table[30],reinterpret_cast<void*>(&SetGraphicsRoot),reinterpret_cast<void**>(&realSetGraphicsRoot)) &&
+                   Hook(table[31],reinterpret_cast<void*>(&SetComputeTable),reinterpret_cast<void**>(&realSetComputeTable)) &&
+                   Hook(table[32],reinterpret_cast<void*>(&SetGraphicsTable),reinterpret_cast<void**>(&realSetGraphicsTable)) &&
+                   Hook(table[37],reinterpret_cast<void*>(&SetComputeCbv),reinterpret_cast<void**>(&realSetComputeCbv)) &&
+                   Hook(table[38],reinterpret_cast<void*>(&SetGraphicsCbv),reinterpret_cast<void**>(&realSetGraphicsCbv)) &&
                    Hook(table[46],reinterpret_cast<void*>(&SetTargets),reinterpret_cast<void**>(&realSetTargets)) &&
                    Hook(table[59],reinterpret_cast<void*>(&Indirect),reinterpret_cast<void**>(&realIndirect));
             }
