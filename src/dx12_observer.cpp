@@ -7,6 +7,7 @@
 #include "dx12_draw_recorder.h"
 #include "dx12_frame_map.h"
 #include "hud_redirect.h"
+#include "scene_constants.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -126,6 +127,9 @@ void Initialize() {
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);
+            // One-frame stereo (lab): g_scene tracking from the device's creation on, so the root signatures and
+            // constant views the game creates at start-up are known (research instrumentation excludes it).
+            if(hudredirect::ReplayRequested() && !state.frameMap && !state.drawRecorder) sceneconstants::InstallAtDeviceCreation(Log);
             videoplayback::Install(Log); // videos stay on the virtual screen
             cockpit::SetVideoQuery(&videoplayback::Playing);
         }

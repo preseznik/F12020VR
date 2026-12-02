@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi.h>
+#include <cstddef>
+#include <cstdint>
 
 // F1 2020's HUD on its own panel (docs/research/dx12-hud.md). Each frame the game composes the 3D scene into the back
 // buffer through an sRGB view (one fullscreen triangle), then draws the HUD and menus through a UNORM view of the same
@@ -29,6 +31,38 @@ bool SharedRequested() noexcept;
 void SetSkipShared(bool skip) noexcept;
 // Diagnostics: lists submitted and lists left out since the last call.
 void TakeSharedCounts(unsigned& submitted,unsigned& skipped) noexcept;
+
+// Both eyes from one game frame (ProJict 67f01b81, F12020VR_RESEARCH_ONE_FRAME_STEREO=1, lab only for now,
+// docs/research/one-frame-stereo.md). The game renders each frame with the left eye's camera; at its Present the
+// frame's view lists run a second time for the right eye.
+// - As the game submits, its lists are recorded with their classes, and every g_scene view of the main camera
+//   (SubmitPatch says which) is pointed at a copy of ours in GPU memory, filled by a GPU copy of the game's data just
+//   before its lists run.
+// - ReplayRight lets the caller write the right eye's constants for those copies, copies them over on the GPU, clears
+//   the HUD target (the replay draws the HUD again) and executes again every list from the first view-sized one on,
+//   except lists that bind only shared targets (shadow maps, mirrors, the reflection cube): the right eye reuses those.
+//   Everything is ordered on the game's queue: the CPU never waits for the GPU.
+// - The game's async compute queue takes part: its submissions and both queues' fence signals and waits are recorded
+//   in order, and the replay walks that timeline on both queues. Compute lists that read a main-view g_scene run again,
+//   and the game's fences are mirrored with one of ours, so the two queues keep the order the frame had.
+bool ReplayRequested() noexcept;
+struct ReplayStats { unsigned recorded{},replayed{},computeReplayed{},fences{},scenes{},redirected{},skipped{}; double waitMs{}; };
+// The bytes of each main-view g_scene the right eye replaces: scene_view and scene_view_prev.
+constexpr size_t ReplayBytes=2432;
+// On the Present thread before the replay: for each main-view g_scene of this frame (the game's address), the right eye's
+// first ReplayBytes go to targets[i]. False cancels the replay.
+using ReplayPatch=bool (*)(void* context,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigned count,uint8_t* const* targets) noexcept;
+bool ReplayRight(D3D12_CPU_DESCRIPTOR_HANDLE hud,ReplayPatch patch,void* context,ReplayStats& stats) noexcept;
+// Called for each game-queue submission of the frame before it reaches the GPU, with the g_scene addresses its lists
+// bind: main[i] marks the main view's, whose views get our copies; the left eye's constants can still change there
+// (one-frame stereo sets their previous view).
+using SubmitPatch=void (*)(void* context,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigned count,bool* main) noexcept;
+void SetSubmitPatch(SubmitPatch patch,void* context) noexcept;
+// At the start of our Present processing: the record holds the game's frame; our own copies and the runtime's
+// submissions from here on stay out of it.
+void FrameFreeze() noexcept;
+// After each Present: the next frame's submissions start a new record.
+void FrameEnd() noexcept;
 // Diagnostics: switched binds and twin pipelines since the start.
 unsigned Redirects() noexcept;
 unsigned Twins() noexcept;

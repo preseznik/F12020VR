@@ -11,16 +11,21 @@
 #include "d3d12_copy.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
+#include "scene_constants.h"
 #include "screen_settings.h"
 #include "screenshot.h"
+#include "stereo_scene.h"
 #include "xr_runtime.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <vector>
 #include <string>
@@ -55,6 +60,18 @@ struct ScreenState {
     std::optional<XrRuntime::Frame> pair;
     unsigned expectEye{};
     unsigned sharedSkipEye{}; // Graphics > Performance: the eye whose frame leaves the shared work out this pair
+    // Both eyes from one game frame (F12020VR_RESEARCH_ONE_FRAME_STEREO=1, hud_redirect.h): every game frame renders the left
+    // eye and its view lists run again for the right eye at its Present.
+    bool oneFrame{};
+    struct Replay {
+        unsigned count{},failures{},consecutiveFailures{},recorded{},replayed{},scenes{},patched{},refused{},unreadable{},skipped{},compute{},fences{};
+        double waitSum{},waitMax{};
+        uint64_t validations{};
+        unsigned described{}; bool dumped{};
+        // The right eye's view of the previous frame: its scene_view_prev (motion vectors, temporal effects).
+        std::array<uint8_t,stereoscene::SceneViewBytes> previousRight{};
+        bool havePrevious{};
+    } replay;
     uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
     bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
     // The monitor shows the left eye only: its frame is kept here and put back into the right eye's back buffer.
@@ -153,7 +170,9 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     }
     state.folder=screen::EnvironmentPath(L"F12020VR_LOG_DIR");
     state.stereo=cockpit::Requested();
-    if(state.stereo) {
+    state.oneFrame=state.stereo && hudredirect::ReplayRequested();
+    if(state.oneFrame) RuntimeLog("XR stereo on: each game frame renders the left eye and replays its view for the right eye (one-frame stereo, lab)");
+    else if(state.stereo) {
         RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
         // The launcher sets the game's resolution to the headset's per-eye size times the render scale; each eye's image
         // takes the back buffer 1:1, so the game's own size is the eye resolution.
@@ -198,6 +217,16 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
                 t.frameSum/t.frames,t.frameMax,1000.0*t.frames/window,1000.0*double(state.pairs-t.pairsAtStart)/window,
                 1000.0*double(state.xr.ScreenSubmitted()-t.screenAtStart)/window,t.waits ? t.headsetWait/t.waits : 0.0,t.headsetWaitMax,
                 state.copier.TakeWaitedMs()*1000.0/window,t.ourMs/t.frames,t.ourMax,skipped,submitted);
+    if(log && state.oneFrame) {
+        auto& r=state.replay;
+        const auto tracked=sceneconstants::TakeCounts();
+        log("XR replay count=%u failures=%u wait_ms avg=%.2f max=%.2f lists avg=%.1f of %.1f compute=%.1f fences=%.1f g_scene copies per_replay=%.1f skipped=%u patched=%u refused=%u unreadable=%u "
+            "tracking roots=%u/%u views=%u mapped=%u resolved=%u/%u root_cbv roots=%u binds=%u unresolved no_heap=%u no_view=%u small_view=%u (size %u)",r.count,r.failures,r.count ? r.waitSum/r.count : 0.0,r.waitMax,r.count ? double(r.replayed)/r.count : 0.0,
+            r.count ? double(r.recorded)/r.count : 0.0,r.count ? double(r.compute)/r.count : 0.0,r.count ? double(r.fences)/r.count : 0.0,r.count ? double(r.scenes)/r.count : 0.0,r.skipped,r.patched,r.refused,r.unreadable,
+            tracked.sceneRoots,tracked.roots,tracked.views,tracked.mapped,tracked.resolved,tracked.binds,tracked.cbvRoots,tracked.cbvBinds,
+            tracked.noHeap,tracked.noView,tracked.smallView,tracked.smallSize);
+        r.count=r.failures=r.recorded=r.replayed=r.scenes=r.patched=r.refused=r.unreadable=r.skipped=r.compute=r.fences=0; r.waitSum=r.waitMax=0;
+    }
     ++t.lines;
     t.windowStart=end; t.frameSum=t.frameMax=t.headsetWait=t.headsetWaitMax=t.ourMs=t.ourMax=0; t.frames=t.waits=0;
     t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted();
@@ -228,11 +257,52 @@ void SaveCapture(ScreenState& state,D3D12Readback& readback,const wchar_t* name,
                 readback.width,readback.height);
 }
 
+// One-frame stereo, as the game submits a frame (before the GPU runs it): the left eye's g_scene get the right eye's
+// last view as their previous view, since the history buffers they read (SSAO, reflections, fog, the depth the
+// occlusion culling reprojects) were drawn by the right eye's replay. The game itself would name the left eye's.
+struct SubmitShared {
+    std::mutex mutex;
+    bool active{},haveRight{};
+    XrFovf leftFov{};
+    std::array<uint8_t,stereoscene::SceneViewBytes> lastRight{};
+};
+SubmitShared& Submitted() { static auto* shared=new SubmitShared; return *shared; }
+// It also tells the replay engine which g_scene carry the main view (their projection holds the left field of view):
+// those get the GPU copies the right eye's constants go to.
+void PatchLeftEye(void*,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigned count,bool* main) noexcept {
+    try {
+        auto& shared=Submitted();
+        std::lock_guard lock(shared.mutex);
+        if(!shared.active) return;
+        const auto t=stereoscene::FromFov(shared.leftFov);
+        for(unsigned i=0;i<count;++i) {
+            stereoscene::Matrix projection{};
+            if(!sceneconstants::Read(scenes[i]+stereoscene::Projection,projection.data(),sizeof(projection))) continue;
+            auto expected=projection; stereoscene::SetFovTerms(expected,t);
+            if(stereoscene::MatrixError(projection,expected)>1e-3f) continue; // another camera
+            main[i]=true;
+            if(shared.haveRight) sceneconstants::Write(scenes[i]+stereoscene::PreviousOffset,shared.lastRight.data(),shared.lastRight.size());
+        }
+    } catch(...) { }
+}
+
 void PublishEye(ScreenState& state,unsigned eye) {
     const auto& views=state.pair->Views();
     cockpit::EyeRequest request;
     request.id=++state.nextId; request.eye=eye;
     request.pose=state.pair->RelativeEyePose(eye); request.fov=views[eye].fov;
+    if(state.oneFrame && eye==0) {
+        auto& shared=Submitted();
+        std::lock_guard lock(shared.mutex);
+        shared.leftFov=views[0].fov;
+        if(!shared.active) {
+            shared.active=true;
+            wchar_t value[8]{};
+            const bool off=GetEnvironmentVariableW(L"F12020VR_RESEARCH_ONE_FRAME_LEFT_PREV",value,8)==1 && value[0]==L'0';
+            if(!off) hudredirect::SetSubmitPatch(&PatchLeftEye,nullptr);
+            if(auto log=logger.load()) log("XR one-frame left previous-view patch=%u",unsigned(!off));
+        }
+    }
     cockpit::Publish(request);
     state.expectEye=eye; state.expectId=request.id;
     // Graphics > Performance: one game frame of each pair reuses the other's mirrors and reflections. The skipped eye
@@ -240,7 +310,86 @@ void PublishEye(ScreenState& state,unsigned eye) {
     // alternating modes (mirrors every other frame, one cube face or axis per frame); skipping the same eye every pair
     // would freeze a mirror or half the cube faces.
     if(eye==0) state.sharedSkipEye^=1u;
-    hudredirect::SetSkipShared(eye==state.sharedSkipEye);
+    hudredirect::SetSkipShared(!state.oneFrame && eye==state.sharedSkipEye);
+}
+
+// One-frame stereo, between the GPU wait and the replay: every g_scene the replayed lists bind that carries this frame's
+// left eye (its projection holds the left field of view) gets the right eye's view (stereo_scene.h) and, as its previous
+// view, the right eye's of the last frame. Other cameras' g_scene (shadows, mirrors, the reflection cube) stay.
+bool PatchRightEye(void* context,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigned count,uint8_t* const* targets) noexcept {
+    try {
+        auto& state=*static_cast<ScreenState*>(context);
+        auto& r=state.replay;
+        if(!state.pair) return false;
+        const auto& views=state.pair->Views();
+        const XrPosef leftPose=state.pair->RelativeEyePose(0),rightPose=state.pair->RelativeEyePose(1);
+        std::array<uint8_t,2*stereoscene::SceneViewBytes> data{},right{};
+        bool built{};
+        static_assert(sizeof(data)==hudredirect::ReplayBytes);
+        for(unsigned i=0;i<count;++i) {
+            // Every one is a main-view g_scene with a GPU copy: its target is copied over that, so it is always written.
+            if(!sceneconstants::Read(scenes[i],data.data(),data.size())) { ++r.unreadable; return false; }
+            const bool accepted=stereoscene::Build(data.data(),leftPose,rightPose,views[0].fov,views[1].fov,right.data());
+            // Research: every g_scene of the first replays (camera, projection terms, near/far) and the first accepted
+            // one's bytes, to see which carry the main view.
+            if(r.described<48) {
+                ++r.described;
+                const auto p=stereoscene::Load(data.data(),stereoscene::Projection);
+                if(auto log=logger.load())
+                    log("XR replay g_scene %u/%u address=%llx accepted=%u camera=(%.3f,%.3f,%.3f) projection m00=%.5f m11=%.5f m20=%.5f m21=%.5f m22=%.6g m32=%.6g m23=%.3g near_far=(%.4g,%.6g)",
+                        i,count,static_cast<unsigned long long>(scenes[i]),unsigned(accepted),double(stereoscene::LoadFloat(data.data(),stereoscene::CameraPosition)),
+                        double(stereoscene::LoadFloat(data.data(),stereoscene::CameraPosition+4)),double(stereoscene::LoadFloat(data.data(),stereoscene::CameraPosition+8)),
+                        double(p[0]),double(p[5]),double(p[8]),double(p[9]),double(p[10]),double(p[14]),double(p[11]),
+                        double(stereoscene::LoadFloat(data.data(),896)),double(stereoscene::LoadFloat(data.data(),900)));
+                if(accepted && !r.dumped && !state.folder.empty()) {
+                    std::array<uint8_t,stereoscene::GSceneBytes> whole{};
+                    if(sceneconstants::Read(scenes[i],whole.data(),whole.size())) {
+                        std::ofstream dump(std::filesystem::path(state.folder)/L"g_scene-left.bin",std::ios::binary|std::ios::trunc);
+                        dump.write(reinterpret_cast<const char*>(whole.data()),std::streamsize(whole.size()));
+                        r.dumped=true;
+                    }
+                }
+            }
+            if(!accepted) { ++r.refused; std::memcpy(targets[i],data.data(),data.size()); continue; } // keeps the left eye's
+            if(r.validations==0 || (r.validations<3) || r.count%600==0) {
+                const auto check=stereoscene::Validate(data.data(),views[0].fov);
+                if(auto log=logger.load(); log && r.validations<40)
+                    log("XR replay g_scene check projection=%.2g view_projection=%.2g inverses=%.2g frustum_vs=%.2g frustum_ws=%.2g fp16_mismatches=%u",
+                        double(check.projectionFov),double(check.viewProjection),double(check.inverses),double(check.frustumVS),double(check.frustumWS),check.fp16Mismatches);
+                ++r.validations;
+            }
+            // The previous view is the camera that drew the history buffers the replay reads (SSAO, reflections, fog):
+            // the left eye of this frame, which ran just before.
+            std::memcpy(right.data()+stereoscene::PreviousOffset,data.data(),stereoscene::SceneViewBytes);
+            std::memcpy(targets[i],right.data(),right.size());
+            ++r.patched; built=true;
+        }
+        if(built) {
+            std::memcpy(r.previousRight.data(),right.data(),stereoscene::SceneViewBytes); r.havePrevious=true;
+            auto& shared=Submitted();
+            std::lock_guard lock(shared.mutex);
+            std::memcpy(shared.lastRight.data(),right.data(),stereoscene::SceneViewBytes); shared.haveRight=true;
+        }
+        return true;
+    } catch(...) { return false; }
+}
+
+// One-frame stereo: the left eye's image is in its XR image; the frame's view lists run again for the right eye (the
+// right eye's camera constants come with the replay patch), then the back buffer goes into the right eye's image and
+// the saved left frame back into the back buffer for the monitor.
+bool ReplayRightEye(ScreenState& state,ID3D12Resource* back,UINT width,UINT height) {
+    hudredirect::ReplayStats stats;
+    const D3D12_CPU_DESCRIPTOR_HANDLE hud=state.hudRedirected && state.hudTarget.texture ? state.hudTarget.view : D3D12_CPU_DESCRIPTOR_HANDLE{};
+    const bool replayed=hudredirect::ReplayRight(hud,&PatchRightEye,&state,stats);
+    auto& r=state.replay;
+    if(!replayed) { ++r.failures; ++r.consecutiveFailures; return false; }
+    ++r.count; r.consecutiveFailures=0; r.recorded+=stats.recorded; r.replayed+=stats.replayed; r.scenes+=stats.scenes; r.skipped+=stats.skipped; r.compute+=stats.computeReplayed; r.fences+=stats.fences;
+    r.waitSum+=stats.waitMs; r.waitMax=std::max(r.waitMax,stats.waitMs);
+    auto image=state.pair->AcquireEye(1);
+    auto* resource=image.Resource12();
+    auto* readback=state.pairCapture ? &state.captureRight : nullptr;
+    return resource && width==image.Width() && height==image.Height() &&
+           state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),state.mirror ? MirrorCopy::Restore : MirrorCopy::None) && image.Complete();
 }
 
 // One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main
@@ -269,7 +418,14 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy) || !image.Complete()) {
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
-            if(eye==0) { PublishEye(state,1); return true; }
+            if(eye==0 && !state.oneFrame) { PublishEye(state,1); return true; }
+            if(eye==0 && !ReplayRightEye(state,back,width,height)) {
+                // Never half a pair: this headset frame is dropped and the next one begins.
+                state.pair.reset(); ++state.dropped; state.pairCapture=false;
+                if(log && state.replay.failures<=8) log("XR one-frame replay failed (pairs=%llu)",static_cast<unsigned long long>(state.pairs));
+                if(state.replay.consecutiveFailures>=90) { Stop(state,"replay-failed"); return true; }
+                return true;
+            }
             bool submitted{};
             if(state.hudRedirected && state.hudTarget.texture) {
                 // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
@@ -333,6 +489,9 @@ struct RenderingScope {
 bool Requested() noexcept { return screen::Flag(L"F12020VR_ACTIVE"); }
 
 void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) noexcept {
+    // One-frame stereo's record: the game's submissions up to here are this frame; ours from here on (copies, the XR
+    // runtime's, the replay) never are, and whatever this Present does, the next submissions start the next frame.
+    struct FrameScope { FrameScope() { hudredirect::FrameFreeze(); } ~FrameScope() { hudredirect::FrameEnd(); } } frameScope;
     try {
         if(!Requested() || !queue) return;
         auto& state=*State();
