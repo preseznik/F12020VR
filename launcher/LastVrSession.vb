@@ -16,6 +16,9 @@ Public NotInheritable Class LastVrSession
     Public Property SharedOncePerPair As Boolean
     ' A lab run (--stop-after): never the player's last session.
     Public Property Lab As Boolean
+    ' Graphics > Quality as the session ran it (the game's settings with the VR choices over them); Nothing when the
+    ' session did not record it (older builds) or it no longer reads.
+    Public Property VrQuality As Dictionary(Of String, String)
 
     Public Shared Function FovKey(width As Integer, height As Integer) As String
         Return width.ToString(CultureInfo.InvariantCulture) & "x" & height.ToString(CultureInfo.InvariantCulture)
@@ -35,6 +38,7 @@ Public NotInheritable Class LastVrSession
             .SharedOncePerPair = values.TryGetValue("shared_once_per_pair", value) AndAlso value = "1",
             .Lab = values.TryGetValue("stop_after_s", value) AndAlso value <> ""}
         If values.TryGetValue("fov", value) AndAlso value <> "" Then result.Fov = value
+        If values.TryGetValue("vr_quality", value) Then result.VrQuality = GraphicsCatalog.Current.ParseValues(value)
         Return result
     End Function
 

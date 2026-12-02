@@ -25,7 +25,11 @@ Public Class MainForm
     Private ReadOnly lastSession As New Label With {.Name = "LastVrSession", .AutoSize = True, .UseMnemonic = False, .Margin = New Padding(0, 0, 0, 8)}
     Private ReadOnly recommendButton As New Button With {.Name = "RecommendGraphics", .Text = "Recommend for this PC", .AutoSize = True}
     Private ReadOnly undoRecommend As New Button With {.Name = "UndoRecommendation", .Text = "Undo", .AutoSize = True, .Enabled = False}
-    Private recommendUndo As (Scale As Integer, Lighter As Boolean)?
+    Private recommendUndo As (Scale As Integer, Lighter As Boolean, Quality As Dictionary(Of String, String))?
+    ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb).
+    Private vrQuality As QualityChoices
+    Private ReadOnly qualityUndo As New Button With {.Name = "UndoQualityPreset", .Text = "Undo preset", .AutoSize = True, .Enabled = False}
+    Private qualityBefore As Dictionary(Of String, String)
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
@@ -98,6 +102,7 @@ Public Class MainForm
         Dim graphicsPage As New TabPage("Graphics") With {.Name = "GraphicsPage", .UseVisualStyleBackColor = False, .Padding = New Padding(6)}
         graphicsPage.Controls.Add(graphicsTabs) : tabs.TabPages.Add(graphicsPage)
         BuildResolution(AddTabPage(graphicsTabs, "Resolution"))
+        BuildQuality(AddTabPage(graphicsTabs, "Quality"))
         BuildPerformance(AddTabPage(graphicsTabs, "Performance"))
         Dim seatAndHud = AddTabPage(tabs, "Seat & HUD")
         BuildSeat(seatAndHud)
@@ -242,6 +247,26 @@ Public Class MainForm
         BuildRecommendation(body)
     End Sub
 
+    ' Graphics > Quality (DIRT3VR's VR quality): a VR preset or each of F1 2020's own options, for VR sessions only. The
+    ' graphics file is journaled and put back after the session; options left on Game setting keep the game's own.
+    Private Sub BuildQuality(body As Control)
+        Dim section = LauncherLayout.Section(body, "VR quality")
+        section.Controls.Add(New Label With {.Name = "VrQualityNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "F1 2020's own graphics options, for VR sessions only: Game setting keeps what you set in the game, shown beside it. The VR presets are F12020VR's, from VR Ultra to VR Potato; in 3D each headset frame is two game frames, so mirrors, car reflections and crowd cost twice. Your settings come back when the game closes."})
+        vrQuality = New QualityChoices(section, Me, "VrQuality")
+        vrQuality.Values = settings.VrGraphicsQuality
+        vrQuality.ShowGame(GraphicsCatalog.Current.ReadGame(context))
+        section.Controls.Add(qualityUndo)
+        AddHandler vrQuality.PresetApplying, Sub()
+                                                 qualityBefore = vrQuality.Values : qualityUndo.Enabled = True
+                                             End Sub
+        AddHandler qualityUndo.Click, Sub()
+                                          If qualityBefore Is Nothing Then Return
+                                          vrQuality.Values = qualityBefore : qualityBefore = Nothing : qualityUndo.Enabled = False
+                                          notice.Text = "The VR quality options are back to how they were before the preset."
+                                      End Sub
+    End Sub
+
     ' Graphics > Performance > Recommendation (DIRT3VR's Recommend for this PC): from the last 3D session's measurement.
     Private Sub BuildRecommendation(body As Control)
         Dim section = LauncherLayout.Section(body, "Recommendation")
@@ -250,7 +275,7 @@ Public Class MainForm
         buttons.Controls.Add(recommendButton) : buttons.Controls.Add(undoRecommend)
         LauncherLayout.Field(section, "3D frame rate", buttons)
         section.Controls.Add(New Label With {.Name = "RecommendNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "Reads the last 3D session's measured frame rate. If that session ran the same 3D field of view and Performance settings, it turns on Lighter mirrors and car reflections or lowers the 3D render scale when the GPU held the frame rate back, raises the scale a step when the GPU had plenty to spare, and keeps it when the CPU was the limit (a lower scale wouldn't help). It assumes F1 2020's own graphics settings are as they were. It changes only the controls: Undo brings them back, and nothing is kept until Save settings or Launch VR."})
+            .Text = "Reads the last 3D session's measured frame rate. If that session ran the same 3D field of view, VR quality and Performance settings, then when the GPU held the frame rate back it turns on Lighter mirrors and car reflections, brings heavier options down to VR Balanced, or lowers the 3D render scale (below 80%, VR Performance first); when the GPU had plenty to spare it raises the scale a step; when the CPU was the limit it lowers crowd, mirrors, particles and ground cover a step (a lower scale wouldn't help). One kind of change at a time. It changes only the controls: Undo brings them back, and nothing is kept until Save settings or Launch VR."})
         AddHandler recommendButton.Click, Sub() RecommendGraphics()
         AddHandler undoRecommend.Click, Sub() UndoRecommendation()
         UpdateLastSession()
@@ -266,17 +291,19 @@ Public Class MainForm
         Dim result As GraphicsRecommendation.Result
         Try
             ReadSettings()
-            result = GraphicsRecommendation.Recommend(LastVrSession.Load(context), settings)
+            result = GraphicsRecommendation.Recommend(LastVrSession.Load(context), settings,
+                                                      GraphicsCatalog.Current.Effective(GraphicsCatalog.Current.ReadGame(context), settings.VrGraphicsQuality))
         Catch ex As IOException
             notice.Text = "No recommendation: " & ex.Message
             Return
         End Try
         UpdateLastSession()
         If Not result.Applies Then notice.Text = result.Reason : Return
-        recommendUndo = (LauncherSettings.VrRenderScales(Math.Max(0, scaleChoice.SelectedIndex)), lighterReflections.Checked)
+        recommendUndo = (LauncherSettings.VrRenderScales(Math.Max(0, scaleChoice.SelectedIndex)), lighterReflections.Checked, vrQuality.Values)
         undoRecommend.Enabled = True
         scaleChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrRenderScales, result.Scale))
         lighterReflections.Checked = result.LighterReflections
+        vrQuality.Values = result.Quality
         notice.Text = result.Reason & " Save settings or Launch VR to keep it, or choose Undo."
     End Sub
 
@@ -284,8 +311,9 @@ Public Class MainForm
         If Not recommendUndo.HasValue Then Return
         scaleChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrRenderScales, recommendUndo.Value.Scale))
         lighterReflections.Checked = recommendUndo.Value.Lighter
+        vrQuality.Values = recommendUndo.Value.Quality
         recommendUndo = Nothing : undoRecommend.Enabled = False
-        notice.Text = "The render scale and Lighter reflections are back to how they were before the recommendation."
+        notice.Text = "The render scale, Lighter reflections and VR quality are back to how they were before the recommendation."
     End Sub
 
     ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
@@ -355,6 +383,7 @@ Public Class MainForm
         settings.SeatUpMm = seatUp.Value * 5 : settings.SeatForwardMm = seatForward.Value * 5 : settings.SeatRightMm = seatRight.Value * 5
         If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
         settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
+        settings.VrGraphicsQuality = vrQuality.Values
         settings.DiagnosticLogging = diagnostics.Checked
         settings.Validate()
     End Sub

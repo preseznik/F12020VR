@@ -1,0 +1,900 @@
+{
+  "schema": 1,
+  "game": "F1 2020 (Steam build 6711724)",
+  "sourceCaptureSha256": "19f8971523c792a06ef5c10301fde35dcbd4bb7efcd2c3c3a520b1357700c508",
+  "policy": "VR quality only, written to Documents\\My Games\\F1 2020\\hardwaresettings\\hardware_settings_config.xml as element@attribute for VR sessions and restored after them. A choice sets only the attributes the game's own option sets. The presets are F12020VR's VR presets, not F1 2020's detail presets. Lighting and texture streaming stay the game's.",
+  "categories": [
+    {
+      "field": "Shadows",
+      "gameCategory": "shadows",
+      "label": "Shadows",
+      "default": "medium",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "ultralow",
+          "label": "Ultra Low",
+          "attributes": {
+            "shadows@enabled": "true",
+            "shadows@skyShadowMapSize": "512",
+            "shadows@skyShadowCascadeCount": "4",
+            "shadows@skyShadowLowLod": "true",
+            "shadows@worldShadowMapSize": "1024",
+            "shadows@skyShadowMap32Bits": "false",
+            "shadows@nightShadowMapSize": "1024",
+            "shadows@nightShadowSourceCount": "2",
+            "shadows@nightShadowCharacterCast": "false",
+            "shadows@sampling": "1",
+            "shadows@spotShadowMapSize": "512",
+            "shadows@spotShadowSampling": "0",
+            "shadows@crowdInShadows": "false"
+          }
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "shadows@enabled": "true",
+            "shadows@skyShadowMapSize": "1024",
+            "shadows@skyShadowCascadeCount": "4",
+            "shadows@skyShadowLowLod": "true",
+            "shadows@worldShadowMapSize": "1024",
+            "shadows@skyShadowMap32Bits": "false",
+            "shadows@nightShadowMapSize": "1024",
+            "shadows@nightShadowSourceCount": "4",
+            "shadows@nightShadowCharacterCast": "false",
+            "shadows@sampling": "1",
+            "shadows@spotShadowMapSize": "1024",
+            "shadows@spotShadowSampling": "0",
+            "shadows@crowdInShadows": "false"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "shadows@enabled": "true",
+            "shadows@skyShadowMapSize": "1024",
+            "shadows@skyShadowCascadeCount": "4",
+            "shadows@skyShadowLowLod": "false",
+            "shadows@worldShadowMapSize": "1024",
+            "shadows@skyShadowMap32Bits": "false",
+            "shadows@nightShadowMapSize": "1024",
+            "shadows@nightShadowSourceCount": "4",
+            "shadows@nightShadowCharacterCast": "true",
+            "shadows@sampling": "1",
+            "shadows@spotShadowMapSize": "1024",
+            "shadows@spotShadowSampling": "1",
+            "shadows@crowdInShadows": "false"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "shadows@enabled": "true",
+            "shadows@skyShadowMapSize": "2048",
+            "shadows@skyShadowCascadeCount": "4",
+            "shadows@skyShadowLowLod": "false",
+            "shadows@worldShadowMapSize": "2048",
+            "shadows@skyShadowMap32Bits": "true",
+            "shadows@nightShadowMapSize": "2048",
+            "shadows@nightShadowSourceCount": "4",
+            "shadows@nightShadowCharacterCast": "true",
+            "shadows@sampling": "2",
+            "shadows@spotShadowMapSize": "1024",
+            "shadows@spotShadowSampling": "2",
+            "shadows@crowdInShadows": "false"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "shadows@enabled": "true",
+            "shadows@skyShadowMapSize": "4096",
+            "shadows@skyShadowCascadeCount": "4",
+            "shadows@skyShadowLowLod": "false",
+            "shadows@worldShadowMapSize": "4096",
+            "shadows@skyShadowMap32Bits": "true",
+            "shadows@nightShadowMapSize": "4096",
+            "shadows@nightShadowSourceCount": "4",
+            "shadows@nightShadowCharacterCast": "true",
+            "shadows@sampling": "3",
+            "shadows@spotShadowMapSize": "2048",
+            "shadows@spotShadowSampling": "3",
+            "shadows@crowdInShadows": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "ScreenSpaceShadows",
+      "gameCategory": "ssrt_shadows",
+      "label": "Screen space shadows",
+      "default": "on",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "ssrt_shadows@enabled": "false"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "ssrt_shadows@enabled": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "SmokeShadows",
+      "gameCategory": "smoke_shadows",
+      "label": "Smoke shadows",
+      "default": "low",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "smoke_shadows@enabled": "false",
+            "smoke_shadows@mapSize": "1",
+            "smoke_shadows@opacity": "0.0",
+            "smoke_shadows@envOpacity": "0.0",
+            "smoke_shadows@updateRate": "4"
+          }
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "smoke_shadows@enabled": "true",
+            "smoke_shadows@mapSize": "256",
+            "smoke_shadows@opacity": "1.0",
+            "smoke_shadows@envOpacity": "0.45",
+            "smoke_shadows@updateRate": "4"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "smoke_shadows@enabled": "true",
+            "smoke_shadows@mapSize": "512",
+            "smoke_shadows@opacity": "1.0",
+            "smoke_shadows@envOpacity": "0.45",
+            "smoke_shadows@updateRate": "2"
+          }
+        }
+      ]
+    },
+    {
+      "field": "AdvancedSmokeShadows",
+      "gameCategory": "advanced_smoke_shadows",
+      "label": "Advanced smoke shadows",
+      "default": "on",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "advanced_smoke_shadows@enabled": "false"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "advanced_smoke_shadows@enabled": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "AmbientOcclusion",
+      "gameCategory": "ssao",
+      "label": "Ambient occlusion",
+      "default": "hbao",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "ssao@enabled": "false",
+            "ssao@algorithm": "0"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "ssao@enabled": "true",
+            "ssao@algorithm": "0"
+          }
+        },
+        {
+          "id": "hbao",
+          "label": "HBAO+",
+          "attributes": {
+            "ssao@enabled": "true",
+            "ssao@algorithm": "2"
+          }
+        },
+        {
+          "id": "assao",
+          "label": "ASSAO",
+          "attributes": {
+            "ssao@enabled": "true",
+            "ssao@algorithm": "1"
+          }
+        }
+      ]
+    },
+    {
+      "field": "ScreenSpaceReflections",
+      "gameCategory": "ssrt",
+      "label": "Screen space reflections",
+      "default": "high",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "ssrt@enabled": "false",
+            "ssrt@quality": "0"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "ssrt@enabled": "true",
+            "ssrt@quality": "2"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "ssrt@enabled": "true",
+            "ssrt@quality": "3"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "ssrt@enabled": "true",
+            "ssrt@quality": "4"
+          }
+        }
+      ]
+    },
+    {
+      "field": "Mirrors",
+      "gameCategory": "mirrors",
+      "label": "Mirrors",
+      "default": "high",
+      "cost": "both",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "mirrors@mirrorsUpdateMode": "alternate",
+            "mirrors@mirrorsRenderMode": "cars",
+            "mirrors@treesInMirrors": "true",
+            "mirrors@crowdInMirrors": "false",
+            "mirrors@highDetailMirrors": "false",
+            "mirrors@highDetailTyresAndCar": "false",
+            "mirrors@particlesInMirrors": "false"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "mirrors@mirrorsUpdateMode": "alternate",
+            "mirrors@mirrorsRenderMode": "carsAndCharacters",
+            "mirrors@treesInMirrors": "true",
+            "mirrors@crowdInMirrors": "true",
+            "mirrors@highDetailMirrors": "false",
+            "mirrors@highDetailTyresAndCar": "true",
+            "mirrors@particlesInMirrors": "false"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "mirrors@mirrorsUpdateMode": "both",
+            "mirrors@mirrorsRenderMode": "carsAndCharacters",
+            "mirrors@treesInMirrors": "true",
+            "mirrors@crowdInMirrors": "true",
+            "mirrors@highDetailMirrors": "true",
+            "mirrors@highDetailTyresAndCar": "true",
+            "mirrors@particlesInMirrors": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "CarReflections",
+      "gameCategory": "vehicle_reflections",
+      "label": "Car and helmet reflections",
+      "default": "medium",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "ultralow",
+          "label": "Ultra Low",
+          "attributes": {
+            "vehicle_reflections@envMapScale": "0.25",
+            "vehicle_reflections@envMapUpdateMode": "alternate",
+            "vehicle_reflections@envMapRenderMode": "cars",
+            "vehicle_reflections@cubeMapEnabled": "false",
+            "vehicle_reflections@cubeMapScale": "1.0",
+            "vehicle_reflections@cubeMapUpdateMode": "oneFacePerFrame"
+          }
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "vehicle_reflections@envMapScale": "0.5",
+            "vehicle_reflections@envMapUpdateMode": "alternate",
+            "vehicle_reflections@envMapRenderMode": "cars",
+            "vehicle_reflections@cubeMapEnabled": "false",
+            "vehicle_reflections@cubeMapScale": "1.0",
+            "vehicle_reflections@cubeMapUpdateMode": "oneFacePerFrame"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "vehicle_reflections@envMapScale": "1.0",
+            "vehicle_reflections@envMapUpdateMode": "alternate",
+            "vehicle_reflections@envMapRenderMode": "carsAndCharacters",
+            "vehicle_reflections@cubeMapEnabled": "false",
+            "vehicle_reflections@cubeMapScale": "1.0",
+            "vehicle_reflections@cubeMapUpdateMode": "oneFacePerFrame"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "vehicle_reflections@envMapScale": "1.0",
+            "vehicle_reflections@envMapUpdateMode": "alternate",
+            "vehicle_reflections@envMapRenderMode": "carsAndCharacters",
+            "vehicle_reflections@cubeMapEnabled": "true",
+            "vehicle_reflections@cubeMapScale": "1.0",
+            "vehicle_reflections@cubeMapUpdateMode": "oddsThenEvens"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "vehicle_reflections@envMapScale": "2.0",
+            "vehicle_reflections@envMapUpdateMode": "alternate",
+            "vehicle_reflections@envMapRenderMode": "carsAndCharacters",
+            "vehicle_reflections@cubeMapEnabled": "true",
+            "vehicle_reflections@cubeMapScale": "2.0",
+            "vehicle_reflections@cubeMapUpdateMode": "all"
+          }
+        }
+      ]
+    },
+    {
+      "field": "Weather",
+      "gameCategory": "weather_effects",
+      "label": "Weather effects",
+      "default": "high",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "weather_effects@rainSplashes": "false",
+            "weather_effects@rainSheets": "false",
+            "weather_effects@rainBeads": "false",
+            "weather_effects@rainHigh": "false",
+            "weather_effects@trackHeatHaze": "false",
+            "weather_effects@planarReflectionsEnabled": "true",
+            "weather_effects@planarReflectionsHQEnabled": "false",
+            "weather_effects@planarReflectionsRangeScale": "1.0",
+            "weather_effects@planarReflectionsRTScale": "1.0",
+            "weather_effects@planarReflectionsMipTailBlur": "true",
+            "weather_effects@proceduralCloudRTScale": "1.0",
+            "weather_effects@proceduralCloudTiling": "9",
+            "weather_effects@proceduralCloudQuality": "0"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "weather_effects@rainSplashes": "true",
+            "weather_effects@rainSheets": "false",
+            "weather_effects@rainBeads": "false",
+            "weather_effects@rainHigh": "false",
+            "weather_effects@trackHeatHaze": "true",
+            "weather_effects@planarReflectionsEnabled": "true",
+            "weather_effects@planarReflectionsHQEnabled": "false",
+            "weather_effects@planarReflectionsRangeScale": "1.0",
+            "weather_effects@planarReflectionsRTScale": "1.0",
+            "weather_effects@planarReflectionsMipTailBlur": "true",
+            "weather_effects@proceduralCloudRTScale": "1.0",
+            "weather_effects@proceduralCloudTiling": "7",
+            "weather_effects@proceduralCloudQuality": "1"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "weather_effects@rainSplashes": "true",
+            "weather_effects@rainSheets": "true",
+            "weather_effects@rainBeads": "true",
+            "weather_effects@rainHigh": "true",
+            "weather_effects@trackHeatHaze": "true",
+            "weather_effects@planarReflectionsEnabled": "true",
+            "weather_effects@planarReflectionsHQEnabled": "true",
+            "weather_effects@planarReflectionsRangeScale": "1.5",
+            "weather_effects@planarReflectionsRTScale": "1.0",
+            "weather_effects@planarReflectionsMipTailBlur": "true",
+            "weather_effects@proceduralCloudRTScale": "2.0",
+            "weather_effects@proceduralCloudTiling": "7",
+            "weather_effects@proceduralCloudQuality": "1"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "weather_effects@rainSplashes": "true",
+            "weather_effects@rainSheets": "true",
+            "weather_effects@rainBeads": "true",
+            "weather_effects@rainHigh": "true",
+            "weather_effects@trackHeatHaze": "true",
+            "weather_effects@planarReflectionsEnabled": "true",
+            "weather_effects@planarReflectionsHQEnabled": "true",
+            "weather_effects@planarReflectionsRangeScale": "3.0",
+            "weather_effects@planarReflectionsRTScale": "1.0",
+            "weather_effects@planarReflectionsMipTailBlur": "true",
+            "weather_effects@proceduralCloudRTScale": "4.0",
+            "weather_effects@proceduralCloudTiling": "7",
+            "weather_effects@proceduralCloudQuality": "1"
+          }
+        }
+      ]
+    },
+    {
+      "field": "Particles",
+      "gameCategory": "particles",
+      "label": "Particles",
+      "default": "medium",
+      "cost": "both",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "particles@enabled": "false"
+          }
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "particles@enabled": "true",
+            "particles@distanceScale": "3.0",
+            "particles@high": "false"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "particles@enabled": "true",
+            "particles@distanceScale": "1.0",
+            "particles@high": "false"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "particles@enabled": "true",
+            "particles@distanceScale": "1.0",
+            "particles@high": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "Crowd",
+      "gameCategory": "crowd",
+      "label": "Crowd",
+      "default": "high",
+      "cost": "cpu",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "crowd@distanceScale": "3.0",
+            "crowd@billboardDistance": "1500"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "crowd@distanceScale": "1.0",
+            "crowd@billboardDistance": "1500"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "crowd@distanceScale": "0.7",
+            "crowd@billboardDistance": "2000"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "crowd@distanceScale": "0.4",
+            "crowd@billboardDistance": "3000"
+          }
+        }
+      ]
+    },
+    {
+      "field": "GroundCover",
+      "gameCategory": "ground_cover",
+      "label": "Ground cover",
+      "default": "high",
+      "cost": "both",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "ground_cover@enabled": "false",
+            "ground_cover@grassFlattening": "false",
+            "ground_cover@drawDistance": "60.0"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "ground_cover@enabled": "true",
+            "ground_cover@grassFlattening": "false",
+            "ground_cover@drawDistance": "60.0"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "ground_cover@enabled": "true",
+            "ground_cover@grassFlattening": "true",
+            "ground_cover@drawDistance": "60.0"
+          }
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra High",
+          "attributes": {
+            "ground_cover@enabled": "true",
+            "ground_cover@grassFlattening": "true",
+            "ground_cover@drawDistance": "120.0"
+          }
+        }
+      ]
+    },
+    {
+      "field": "PostProcess",
+      "gameCategory": "postprocess",
+      "label": "Post process",
+      "default": "medium",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "postprocess@motionBlur": "true",
+            "postprocess@godRays": "false",
+            "postprocess@depthOfField": "false",
+            "postprocess@lensStreak": "false",
+            "postprocess@lensFlare": "false",
+            "postprocess@bloom": "false"
+          }
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "attributes": {
+            "postprocess@motionBlur": "true",
+            "postprocess@godRays": "false",
+            "postprocess@depthOfField": "true",
+            "postprocess@lensStreak": "false",
+            "postprocess@lensFlare": "true",
+            "postprocess@bloom": "true"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "postprocess@motionBlur": "true",
+            "postprocess@godRays": "true",
+            "postprocess@depthOfField": "true",
+            "postprocess@lensStreak": "true",
+            "postprocess@lensFlare": "true",
+            "postprocess@bloom": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "DynamicHair",
+      "gameCategory": "dynamic_hair",
+      "label": "Dynamic hair",
+      "default": "high",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "dynamic_hair@quality": "0"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "dynamic_hair@quality": "1"
+          }
+        }
+      ]
+    },
+    {
+      "field": "Skidmarks",
+      "gameCategory": "skidmarks",
+      "label": "Skidmarks",
+      "default": "low",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "skidmarks@enabled": "false",
+            "skidmarks@parallax": "false"
+          }
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "attributes": {
+            "skidmarks@enabled": "true",
+            "skidmarks@parallax": "false"
+          }
+        },
+        {
+          "id": "high",
+          "label": "High",
+          "attributes": {
+            "skidmarks@enabled": "true",
+            "skidmarks@parallax": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "SkidmarksBlending",
+      "gameCategory": "skidmarks_blending",
+      "label": "Skidmarks blending",
+      "default": "on",
+      "cost": "gpu",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "skidmarks_blending@enabled": "false"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "skidmarks_blending@enabled": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "AsyncCompute",
+      "gameCategory": "async_compute",
+      "label": "Asynchronous compute",
+      "default": "on",
+      "cost": "engine",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "async_compute@enabled": "false"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "async_compute@enabled": "true"
+          }
+        }
+      ]
+    },
+    {
+      "field": "ComputeCulling",
+      "gameCategory": "cs_culling",
+      "label": "Compute shader culling",
+      "default": "on",
+      "cost": "engine",
+      "choices": [
+        {
+          "id": "off",
+          "label": "Off",
+          "attributes": {
+            "cs_culling@enabled": "false"
+          }
+        },
+        {
+          "id": "on",
+          "label": "On",
+          "attributes": {
+            "cs_culling@enabled": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "presets": [
+    {
+      "id": "vrultra",
+      "label": "VR Ultra",
+      "values": {
+        "Shadows": "ultra",
+        "ScreenSpaceShadows": "on",
+        "SmokeShadows": "high",
+        "AdvancedSmokeShadows": "on",
+        "AmbientOcclusion": "hbao",
+        "ScreenSpaceReflections": "ultra",
+        "Mirrors": "ultra",
+        "CarReflections": "ultra",
+        "Weather": "ultra",
+        "Particles": "high",
+        "Crowd": "ultra",
+        "GroundCover": "ultra",
+        "PostProcess": "high",
+        "DynamicHair": "high",
+        "Skidmarks": "high",
+        "SkidmarksBlending": "on",
+        "AsyncCompute": "on"
+      }
+    },
+    {
+      "id": "vrhigh",
+      "label": "VR High",
+      "values": {
+        "Shadows": "high",
+        "ScreenSpaceShadows": "on",
+        "SmokeShadows": "high",
+        "AdvancedSmokeShadows": "off",
+        "AmbientOcclusion": "hbao",
+        "ScreenSpaceReflections": "high",
+        "Mirrors": "high",
+        "CarReflections": "high",
+        "Weather": "high",
+        "Particles": "high",
+        "Crowd": "high",
+        "GroundCover": "high",
+        "PostProcess": "high",
+        "DynamicHair": "high",
+        "Skidmarks": "high",
+        "SkidmarksBlending": "on",
+        "AsyncCompute": "on"
+      }
+    },
+    {
+      "id": "vrbalanced",
+      "label": "VR Balanced",
+      "values": {
+        "Shadows": "high",
+        "ScreenSpaceShadows": "off",
+        "SmokeShadows": "low",
+        "AdvancedSmokeShadows": "off",
+        "AmbientOcclusion": "on",
+        "ScreenSpaceReflections": "medium",
+        "Mirrors": "low",
+        "CarReflections": "medium",
+        "Weather": "high",
+        "Particles": "medium",
+        "Crowd": "medium",
+        "GroundCover": "medium",
+        "PostProcess": "medium",
+        "DynamicHair": "low",
+        "Skidmarks": "low",
+        "SkidmarksBlending": "off",
+        "AsyncCompute": "on"
+      }
+    },
+    {
+      "id": "vrperformance",
+      "label": "VR Performance",
+      "values": {
+        "Shadows": "medium",
+        "ScreenSpaceShadows": "off",
+        "SmokeShadows": "off",
+        "AdvancedSmokeShadows": "off",
+        "AmbientOcclusion": "on",
+        "ScreenSpaceReflections": "off",
+        "Mirrors": "low",
+        "CarReflections": "low",
+        "Weather": "medium",
+        "Particles": "medium",
+        "Crowd": "low",
+        "GroundCover": "low",
+        "PostProcess": "low",
+        "DynamicHair": "low",
+        "Skidmarks": "low",
+        "SkidmarksBlending": "off",
+        "AsyncCompute": "on"
+      }
+    },
+    {
+      "id": "vrpotato",
+      "label": "VR Potato",
+      "values": {
+        "Shadows": "ultralow",
+        "ScreenSpaceShadows": "off",
+        "SmokeShadows": "off",
+        "AdvancedSmokeShadows": "off",
+        "AmbientOcclusion": "off",
+        "ScreenSpaceReflections": "off",
+        "Mirrors": "low",
+        "CarReflections": "ultralow",
+        "Weather": "low",
+        "Particles": "low",
+        "Crowd": "low",
+        "GroundCover": "low",
+        "PostProcess": "low",
+        "DynamicHair": "low",
+        "Skidmarks": "off",
+        "SkidmarksBlending": "off",
+        "AsyncCompute": "on"
+      }
+    }
+  ]
+}

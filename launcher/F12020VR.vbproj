@@ -33,5 +33,7 @@
     <EmbeddedResource Include="assets\F12020VR.ico" LogicalName="F12020VR.ico" />
     <!-- The launcher's logo: logo.png from the project root, scaled to 512 px. -->
     <EmbeddedResource Include="assets\F12020VR.png" LogicalName="F12020VR.png" />
+    <!-- The VR quality catalog (launcher/GraphicsQuality.vb), built from F1 2020's own options by tools/extract_graphics_options.py. -->
+    <EmbeddedResource Include="data\graphics-options.json" LogicalName="F12020VR.graphics-options.json" />
   </ItemGroup>
 </Project>

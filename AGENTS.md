@@ -43,7 +43,8 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `--stop-after <s>`, `--window 1280x720` (the flat screen's size), `--stereo` / `--flat` (head-tracked 3D or the
   virtual screen, whatever the saved 3D setting; 3D renders at the headset's per-eye size times the render scale),
   `--diagnostics` (with `XR timing` every 5 s), `--render-scale <50-150>`, `--fov <70-100>` / `--helmet-view --fov <50-100>` (the 3D field of view: the game
-  renders that share of the eye size and the eyes' views are cropped to match), `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
+  renders that share of the eye size and the eyes' views are cropped to match), `--quality game|vrultra|vrhigh|vrbalanced|vrperformance|vrpotato`
+  (Graphics > Quality for this session only), `--no-background-play` (focus loss pauses the game: a background lab race opens the pause menu),
   `--benchmark cockpit --track melbourne` (a journaled
   benchmark file: straight into a race), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim

@@ -130,6 +130,10 @@ Public Module Program
             result.RenderScale = percent
         End If
         result.HelmetView = arguments.Contains("--helmet-view")
+        result.QualityPreset = Argument(arguments, "--quality", "")
+        If result.QualityPreset <> "" AndAlso result.QualityPreset <> "game" AndAlso GraphicsCatalog.Current.PresetById(result.QualityPreset) Is Nothing Then
+            Throw New ArgumentException("--quality takes game or " & String.Join(", ", GraphicsCatalog.Current.Presets.Select(Function(p) p.Id)) & ".")
+        End If
         Dim fov = Argument(arguments, "--fov", "")
         If fov <> "" Then
             Dim percent As Integer

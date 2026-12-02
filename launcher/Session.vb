@@ -141,6 +141,8 @@ Public Class VrSessionOptions
     ' Lab runs: the 3D field of view for this session only (percent, 0 = the saved one), and helmet view.
     Public Property FieldOfView As Integer
     Public Property HelmetView As Boolean
+    ' Lab runs: a VR quality preset for this session only ("game" for the game's own settings, "" = the saved choices).
+    Public Property QualityPreset As String = ""
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
     Public Shared ReadOnly BenchmarkCameras As String() = {"cockpit", "chase", "chase_far", "nose", "pod", "replay", "cycle"}
     Public Property BenchmarkCamera As String = ""
@@ -248,6 +250,8 @@ Public Class VrSession
             If options.RenderScale > 0 Then settings.VrRenderScale = options.RenderScale
             If options.HelmetView Then settings.VrHelmetView = True
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
+            If options.QualityPreset = "game" Then settings.VrGraphicsQuality = New Dictionary(Of String, String)
+            If options.QualityPreset <> "" AndAlso options.QualityPreset <> "game" Then settings.VrGraphicsQuality = New Dictionary(Of String, String)(GraphicsCatalog.Current.PresetById(options.QualityPreset).Values)
             If options.LighterReflections Then settings.LighterReflections = True
             If options.SharedOncePerPair Then settings.SharedOncePerPair = True
             settings.Validate()
@@ -259,6 +263,8 @@ Public Class VrSession
             ' headset's per-eye size times the render scale, cropped by the 3D field of view (the eyes' views are cropped to
             ' match). The virtual screen keeps the chosen window size.
             Dim stereo = options.Stereo.GetValueOrDefault(settings.VrStereo)
+            ' Graphics > Quality: what the session runs with, the game's own settings with the VR choices over them.
+            Dim quality = GraphicsCatalog.Current.Effective(GraphicsCatalog.Current.ReadGame(context), settings.VrGraphicsQuality)
             Dim scene = If(stereo, headset.CroppedSceneSize(headset.EffectiveScale(settings.VrRenderScale), settings.VrFovWidth(), settings.VrFovHeight()),
                            New System.Drawing.Size(settings.VrWindowWidth, settings.VrWindowHeight))
             Dim logFolder = CreateLogFolder()
@@ -272,6 +278,7 @@ Public Class VrSession
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
                 "stereo=" & If(stereo, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"),
+                "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
@@ -279,7 +286,8 @@ Public Class VrSession
             Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
-            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections).Concat(options.GraphicsChanges).ToList(),
+            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections,
+                                                                                                      settings.VrGraphicsQuality, quality).Concat(options.GraphicsChanges)),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
@@ -361,7 +369,7 @@ Public Class VrSession
             "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "benchmark=" & options.BenchmarkCamera & " " & options.BenchmarkTrack})
         Progress("Preparing game files…")
         Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
-        files.Prepare("", Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight).Concat(options.GraphicsChanges).ToList(), Sub()
+        files.Prepare("", Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight).Concat(options.GraphicsChanges)), Sub()
                                                                                                                                                                             End Sub, benchmark)
         Dim start = Session.DesktopStartInfo(context)
         start.FileName = executable

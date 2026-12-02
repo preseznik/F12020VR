@@ -147,12 +147,19 @@ Public Class SessionFiles
 
     ' The display of a VR session: F1 2020 windowed at the chosen size, without VSync (the headset paces frames).
     ' displayMode 0 = windowed, 1 = fullscreen, 2 = windowed fullscreen (F1_2020.exe's telemetry formatter at 228353).
-    Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False, Optional lighterReflections As Boolean = False) As IReadOnlyList(Of GraphicsChange)
+    ' quality: Graphics > Quality's choices (GraphicsCatalog); effective: what the session runs with (the game's settings with
+    ' those over them), to keep Lighter reflections from raising a lighter car reflections choice.
+    Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False, Optional lighterReflections As Boolean = False,
+                                     Optional quality As IDictionary(Of String, String) = Nothing, Optional effective As IDictionary(Of String, String) = Nothing) As IReadOnlyList(Of GraphicsChange)
         Dim number = Function(value As Integer) value.ToString(Globalization.CultureInfo.InvariantCulture)
-        Dim changes As New List(Of GraphicsChange) From {Change("graphics_card/resolution", "displayMode", "0"), Change("graphics_card/resolution", "width", number(width)),
+        ' In priority order: the VR quality first, so that Lighter reflections and what 3D and the window need win on an
+        ' attribute both set (Merge).
+        Dim changes As New List(Of GraphicsChange)
+        If quality IsNot Nothing Then changes.AddRange(GraphicsCatalog.Current.Changes(quality))
+        changes.AddRange({Change("graphics_card/resolution", "displayMode", "0"), Change("graphics_card/resolution", "width", number(width)),
                 Change("graphics_card/resolution", "height", number(height)), Change("graphics_card/resolution", "vsync", "false"),
                 New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "x", .Keep = True},
-                New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "y", .Keep = True}}
+                New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "y", .Keep = True}})
         If stereo Then
             ' One eye per game frame: effects that carry the previous frame's camera (TAA, DLSS, checkerboard, motion blur)
             ' would mix the eyes, and dynamic resolution would change each eye's sharpness (ProJict 56032356).
@@ -162,13 +169,34 @@ Public Class SessionFiles
                 ' Graphics > Performance: the game's own cheaper modes (F1_2020_dx12.exe 128ecb0 / 128efe0 parse them). The
                 ' reflection cube renders one face per frame at half resolution instead of six at double, the environment
                 ' map and the two mirrors alternate frames, and the mirrors drop their high-detail, crowd and particles.
-                changes.AddRange({Change("vehicle_reflections", "cubeMapUpdateMode", "oneFacePerFrame"), Change("vehicle_reflections", "cubeMapScale", "1.0"),
-                                  Change("vehicle_reflections", "envMapUpdateMode", "alternate"), Change("vehicle_reflections", "envMapScale", "1.0"),
-                                  Change("mirrors", "mirrorsUpdateMode", "alternate"), Change("mirrors", "highDetailMirrors", "false"),
+                ' Car reflections at Medium or below already have no cube and a smaller map: Lighter leaves them.
+                Dim car As String = Nothing
+                If effective Is Nothing OrElse Not effective.TryGetValue("CarReflections", car) OrElse Not {"ultralow", "low", "medium"}.Contains(car) Then
+                    changes.AddRange({Change("vehicle_reflections", "cubeMapUpdateMode", "oneFacePerFrame"), Change("vehicle_reflections", "cubeMapScale", "1.0"),
+                                      Change("vehicle_reflections", "envMapUpdateMode", "alternate"), Change("vehicle_reflections", "envMapScale", "1.0")})
+                End If
+                changes.AddRange({Change("mirrors", "mirrorsUpdateMode", "alternate"), Change("mirrors", "highDetailMirrors", "false"),
                                   Change("mirrors", "crowdInMirrors", "false"), Change("mirrors", "particlesInMirrors", "false")})
             End If
         End If
-        Return changes
+        Return Merge(changes)
+    End Function
+
+    ' One change per attribute: a later change of the same element and attribute replaces an earlier one in place, so the
+    ' journal records each attribute's original exactly once.
+    Public Shared Function Merge(changes As IEnumerable(Of GraphicsChange)) As IReadOnlyList(Of GraphicsChange)
+        Dim result As New List(Of GraphicsChange)
+        Dim index As New Dictionary(Of String, Integer)(StringComparer.Ordinal)
+        For Each item In changes
+            Dim key = item.Element & "@" & item.Attribute
+            Dim at As Integer
+            If index.TryGetValue(key, at) Then
+                result(at) = item
+            Else
+                index(key) = result.Count : result.Add(item)
+            End If
+        Next
+        Return result
     End Function
 
     Private Shared Function Change(element As String, attribute As String, value As String) As GraphicsChange
