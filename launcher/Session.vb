@@ -301,6 +301,10 @@ Public Class VrSession
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
                 start.Environment("F12020VR_SEAT") = settings.SeatEnvironment()
                 start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
+                ' For the session's performance summary (Recommend for this PC): the headset's size and the scale really used.
+                start.Environment("F12020VR_HEADSET_WIDTH") = headset.Width.ToString(Globalization.CultureInfo.InvariantCulture)
+                start.Environment("F12020VR_HEADSET_HEIGHT") = headset.Height.ToString(Globalization.CultureInfo.InvariantCulture)
+                start.Environment("F12020VR_VR_RENDER_SCALE") = headset.EffectiveScale(settings.VrRenderScale).ToString(Globalization.CultureInfo.InvariantCulture)
             End If
             ' The 3D field of view (DIRT3VR's contract): only a share under 100 % is passed, and only for 3D.
             For Each item In {("F12020VR_VR_FOV_WIDTH", settings.VrFovWidth()), ("F12020VR_VR_FOV_HEIGHT", settings.VrFovHeight())}

@@ -11,13 +11,21 @@ namespace f12020vr {
 // busiest engine. Summing different engines would incorrectly exceed 100%.
 class GpuEngineUsage {
 public:
+    // Instance names spell the LUID's hex digits in either case ("luid_0x00000000_0x00018C54" or "...18c54"), so the
+    // adapter is matched ignoring case.
     void Add(std::wstring_view name,std::wstring_view adapter,double percent,bool valid) {
-        if (!valid || !std::isfinite(percent) || percent<0) return;
-        const auto start=name.find(adapter);
-        if (start==std::wstring_view::npos) return;
-        const auto key=name.substr(start+adapter.size());
-        if (!key.starts_with(L"_phys_") || key.find(L"_eng_")==std::wstring_view::npos) return;
-        totals_[std::wstring(key)]+=percent;
+        if (!valid || !std::isfinite(percent) || percent<0 || adapter.empty()) return;
+        const auto lower=[](std::wstring_view text) {
+            std::wstring out(text);
+            for (auto& c:out) if (c>=L'A' && c<=L'Z') c=wchar_t(c-L'A'+L'a');
+            return out;
+        };
+        const auto lowered=lower(name);
+        const auto start=lowered.find(lower(adapter));
+        if (start==std::wstring::npos) return;
+        const auto key=lowered.substr(start+adapter.size());
+        if (!key.starts_with(L"_phys_") || key.find(L"_eng_")==std::wstring::npos) return;
+        totals_[key]+=percent;
     }
     double Percent() const {
         if (totals_.empty()) return -1;

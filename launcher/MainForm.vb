@@ -21,6 +21,11 @@ Public Class MainForm
     ' Graphics > Resolution: the 3D field of view kept (DIRT3VR's slider) and helmet view, which crops only the top and bottom.
     Private fieldOfView As ValueSlider
     Private ReadOnly helmetView As New CheckBox With {.Name = "VrHelmetView", .Text = "Helmet view: crop only the top and bottom", .AutoSize = True}
+    ' Graphics > Performance > Recommendation: the last 3D session's measured frame rate and Recommend for this PC.
+    Private ReadOnly lastSession As New Label With {.Name = "LastVrSession", .AutoSize = True, .UseMnemonic = False, .Margin = New Padding(0, 0, 0, 8)}
+    Private ReadOnly recommendButton As New Button With {.Name = "RecommendGraphics", .Text = "Recommend for this PC", .AutoSize = True}
+    Private ReadOnly undoRecommend As New Button With {.Name = "UndoRecommendation", .Text = "Undo", .AutoSize = True, .Enabled = False}
+    Private recommendUndo As (Scale As Integer, Lighter As Boolean)?
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
@@ -234,6 +239,53 @@ Public Class MainForm
         LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
         section.Controls.Add(New Label With {.Name = "SharedOncePerPairNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
             .Text = "Each stereo pair is two game frames. With this on, the mirrors and car reflections are drawn on one of them and the other eye reuses them (5 ms old). Shadows are always drawn for each eye."})
+        BuildRecommendation(body)
+    End Sub
+
+    ' Graphics > Performance > Recommendation (DIRT3VR's Recommend for this PC): from the last 3D session's measurement.
+    Private Sub BuildRecommendation(body As Control)
+        Dim section = LauncherLayout.Section(body, "Recommendation")
+        section.Controls.Add(lastSession)
+        Dim buttons As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = False, .Margin = New Padding(0)}
+        buttons.Controls.Add(recommendButton) : buttons.Controls.Add(undoRecommend)
+        LauncherLayout.Field(section, "3D frame rate", buttons)
+        section.Controls.Add(New Label With {.Name = "RecommendNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "Reads the last 3D session's measured frame rate. If that session ran the same 3D field of view and Performance settings, it turns on Lighter mirrors and car reflections or lowers the 3D render scale when the GPU held the frame rate back, raises the scale a step when the GPU had plenty to spare, and keeps it when the CPU was the limit (a lower scale wouldn't help). It assumes F1 2020's own graphics settings are as they were. It changes only the controls: Undo brings them back, and nothing is kept until Save settings or Launch VR."})
+        AddHandler recommendButton.Click, Sub() RecommendGraphics()
+        AddHandler undoRecommend.Click, Sub() UndoRecommendation()
+        UpdateLastSession()
+    End Sub
+
+    Private Sub UpdateLastSession()
+        Dim last = LastVrSession.Load(context)
+        lastSession.Text = If(last Is Nothing, "No measured 3D session yet. After you drive in 3D, its frame rate and what held it back appear here.", last.Describe())
+    End Sub
+
+    ' Applied to the controls with Undo; nothing is saved.
+    Private Sub RecommendGraphics()
+        Dim result As GraphicsRecommendation.Result
+        Try
+            ReadSettings()
+            result = GraphicsRecommendation.Recommend(LastVrSession.Load(context), settings)
+        Catch ex As IOException
+            notice.Text = "No recommendation: " & ex.Message
+            Return
+        End Try
+        UpdateLastSession()
+        If Not result.Applies Then notice.Text = result.Reason : Return
+        recommendUndo = (LauncherSettings.VrRenderScales(Math.Max(0, scaleChoice.SelectedIndex)), lighterReflections.Checked)
+        undoRecommend.Enabled = True
+        scaleChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrRenderScales, result.Scale))
+        lighterReflections.Checked = result.LighterReflections
+        notice.Text = result.Reason & " Save settings or Launch VR to keep it, or choose Undo."
+    End Sub
+
+    Private Sub UndoRecommendation()
+        If Not recommendUndo.HasValue Then Return
+        scaleChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrRenderScales, recommendUndo.Value.Scale))
+        lighterReflections.Checked = recommendUndo.Value.Lighter
+        recommendUndo = Nothing : undoRecommend.Enabled = False
+        notice.Text = "The render scale and Lighter reflections are back to how they were before the recommendation."
     End Sub
 
     ' The HUD panel in 3D (src/hud_placement.h): distance in 5 cm steps, size in 5 % steps, offsets in cm.
@@ -362,6 +414,7 @@ Public Class MainForm
         End If
         sessionProcess.Dispose() : sessionProcess = Nothing
         ImportMenu()
+        UpdateLastSession()
         RefreshState()
     End Sub
 

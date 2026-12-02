@@ -57,13 +57,13 @@ set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
   src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   src/video_playback.cpp src/dx12_draw_recorder.cpp src/dx12_frame_map.cpp src/hud_redirect.cpp src/scene_constants.cpp
-  src/vr_menu_panel.cpp src/vr_menu_input.cpp
+  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
 target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
 target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 # GDI+ draws only the seat and HUD menu's panel; it loads when the panel is first drawn.
-target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt openxr_loader dxguid.lib dinput8.lib gdiplus.lib delayimp.lib)
+target_link_libraries(f12020vr_dxgi PRIVATE minhook bcrypt openxr_loader dxguid.lib dinput8.lib gdiplus.lib delayimp.lib pdh.lib)
 target_link_options(f12020vr_dxgi PRIVATE /DELAYLOAD:gdiplus.dll)
 set_target_properties(f12020vr_dxgi PROPERTIES OUTPUT_NAME dxgi RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/dx12" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/dx12")
@@ -101,6 +101,8 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_unit_test(stereo_scene_test stereo_scene_math)
   add_unit_test(vr_menu_test vr_menu_keys)
   add_unit_test(headset_resolution_test headset_resolution_crop)
+  add_unit_test(gpu_usage_test gpu_usage_sampler src/gpu_usage.cpp)
+  target_link_libraries(gpu_usage_test PRIVATE pdh.lib dxgi.lib)
   add_unit_test(vr_menu_panel_test vr_menu_panel_image src/vr_menu_panel.cpp src/screenshot.cpp)
   target_link_libraries(vr_menu_panel_test PRIVATE gdiplus.lib)
   add_unit_test(screenshot_test screenshot_format src/screenshot.cpp)

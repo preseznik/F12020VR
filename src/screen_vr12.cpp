@@ -9,6 +9,7 @@
 #include "cockpit_vr.h"
 #include "video_playback.h"
 #include "d3d12_copy.h"
+#include "frame_timing12.h"
 #include "headset_resolution.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
@@ -67,6 +68,7 @@ struct ScreenState {
     // Graphics > Resolution: the share of each eye's field of view kept, in percent (helmet view: only the height). The
     // launcher renders the game that much smaller; the eyes' views are cropped to match (XrRuntime::CropFieldOfView).
     uint32_t fovWidth=100,fovHeight=100;
+    bool timingStarted{}; // the 3D session's performance summary (frame_timing12.h) was started, or tried
     // Both eyes from one game frame (F12020VR_RESEARCH_ONE_FRAME_STEREO=1, hud_redirect.h): every game frame renders the left
     // eye and its view lists run again for the right eye at its Present.
     bool oneFrame{};
@@ -135,6 +137,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     } catch(...) { }
     hudredirect::SetTarget({}); // the game's HUD goes back to its back buffer
     hudredirect::SetSkipShared(false);
+    frametiming12::Stop();
     menuinput::Withhold(false,false); state.menu.Dismiss();
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
@@ -284,6 +287,7 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
 }
 
 void TimingWait(ScreenState& state,const LARGE_INTEGER& start) noexcept {
+    frametiming12::Wait(start.QuadPart,state.xr.DisplayPeriod());
     if(!state.diagnostics || !state.timing.frequency.QuadPart) return;
     LARGE_INTEGER end{}; QueryPerformanceCounter(&end);
     const double waited=Milliseconds(state,start,end);
@@ -590,6 +594,9 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             state.pair.reset();
             if(!submitted) { Stop(state,"stereo-pair-incomplete"); return true; }
             ++state.pairs;
+            frametiming12::Submitted(true);
+            if(log && state.pairs==1)
+                log("XR performance summary GPU load from %s",frametiming12::DriverLoad() ? "the NVIDIA driver (NVML) and the Windows counters" : "the Windows counters");
             if(log && (state.pairs<=3 || state.pairs%300==0))
                 log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
                     static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
@@ -662,6 +669,15 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             Stop(state,"back-buffer-unsupported"); return;
         }
         if(!Prepare(state,queue,desc)) return;
+        // Graphics > Performance > Recommend for this PC: the 3D session's measured frame rate (performance-summary.json).
+        if(state.stereo && !state.timingStarted) {
+            state.timingStarted=true;
+            HeadsetResolutionRequest request;
+            frametiming12::Headset headset{};
+            if(ReadResolution(request)) headset={request.width,request.height,request.scale};
+            const bool timing=!state.folder.empty() && frametiming12::Start(state.device.Get(),chain,state.folder,headset);
+            log("XR performance summary %s headset=%ux%u render_scale=%u",timing ? "on" : "unavailable",headset.width,headset.height,headset.scale);
+        }
         if(state.stereo && !state.window) {
             DXGI_SWAP_CHAIN_DESC chainDesc{};
             if(SUCCEEDED(chain->GetDesc(&chainDesc)) && chainDesc.OutputWindow) {
@@ -724,6 +740,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         if(!ready || !frame.SubmitScreen(float(width)/float(height),state.settings.placement.distance,state.settings.placement.width,width,height)) {
             frame.Abort(); Stop(state,"screen-frame-incomplete"); return;
         }
+        frametiming12::Submitted(false);
         const auto submitted=state.xr.ScreenSubmitted();
         if(submitted<=3 || submitted%600==0) log("XR screen submitted=%llu source=%ux%u format=%u",static_cast<unsigned long long>(submitted),width,height,unsigned(desc.Format));
         if(capture) { ++state.captures; SaveCapture(state,state.capture,L"screen",submitted); }

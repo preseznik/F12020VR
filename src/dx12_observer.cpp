@@ -6,6 +6,7 @@
 #include "cockpit_vr.h"
 #include "dx12_draw_recorder.h"
 #include "dx12_frame_map.h"
+#include "frame_timing12.h"
 #include "hud_redirect.h"
 #include "scene_constants.h"
 #include "video_playback.h"
@@ -221,13 +222,17 @@ void AfterPresent(IDXGISwapChain* chain,HRESULT result,UINT interval,UINT flags)
 
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain,UINT interval,UINT flags) {
     BeforePresent(chain,flags);
+    const auto started=frametiming12::Now();
     const HRESULT result=realPresent(chain,interval,flags);
+    if(!(flags&DXGI_PRESENT_TEST)) frametiming12::Presented(started); // the 3D session's summary; only on its thread
     try { if(!(flags&DXGI_PRESENT_TEST) && Observed(chain)) AfterPresent(chain,result,interval,flags); } catch(...) { }
     return result;
 }
 HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* chain,UINT interval,UINT flags,const DXGI_PRESENT_PARAMETERS* parameters) {
     BeforePresent(chain,flags);
+    const auto started=frametiming12::Now();
     const HRESULT result=realPresent1(chain,interval,flags,parameters);
+    if(!(flags&DXGI_PRESENT_TEST)) frametiming12::Presented(started);
     try { if(!(flags&DXGI_PRESENT_TEST) && Observed(chain)) AfterPresent(chain,result,interval,flags); } catch(...) { }
     return result;
 }

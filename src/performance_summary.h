@@ -109,12 +109,20 @@ public:
                 if (gpuPercent>=0) gpu_.Add(gpuPercent);
                 // A median can hold the headset rate while some seconds drop.
                 // Each slow second keeps its own GPU or CPU evidence.
-                if (periodMs_>0 && fps<TargetFps()*DipThreshold) ++slow_[static_cast<unsigned>(ClassifySlow(gpuPercent,blocked))];
+                if (periodMs_>0 && fps<TargetFps()*DipThreshold) ++slow_[static_cast<unsigned>(ClassifySlow(gpuPercent,CpuEvidence(blocked,gpuPercent>=0)))];
                 AddTimeline(nowMs,fps,busy,gpuPercent);
                 StartWindow(nowMs);
             }
         }
         previousStereo_=stereo;lastBoundary_=nowMs;waitMs_=0;frameStereo_=frameScreen_=false;
+    }
+    // A game frame's Present returned at nowMs (F12020VR's DX12 path). Alternate-eye 3D renders a headset frame as two
+    // game frames, so each Present adds its time and the boundary closes only at the Present after a headset frame
+    // was submitted: one frame here is one headset frame, its blocked time xrWaitFrame plus every Present in it.
+    void GamePresent(double nowMs,double presentMs,double gpuPercent) {
+        if (std::isfinite(presentMs) && presentMs>=0) presentSinceBoundaryMs_+=presentMs;
+        if (!frameStereo_ && !frameScreen_) return;
+        Boundary(nowMs,presentSinceBoundaryMs_,gpuPercent);presentSinceBoundaryMs_=0;
     }
     void GpuFrame(const std::array<double,GpuSegments>& segments) {
         ++gpuFrames_;for (unsigned i=0;i<GpuSegments;++i) gpuSegment_[i].Add(segments[i]);
@@ -123,8 +131,14 @@ public:
     void GpuDisjoint() {++gpuDisjoint_;}
     double TargetFps() const {return periodMs_>0?1000./periodMs_:-1;}
     Limit Estimate() const {
-        return Classify(TargetFps(),fps_.Percentile(.5),fps_.Count(),gpu_.Percentile(.5),gpu_.Count(),blocked_.Percentile(.5));
+        const bool gpuKnown=gpu_.Count()>=5 && gpu_.Percentile(.5)>=0;
+        return Classify(TargetFps(),fps_.Percentile(.5),fps_.Count(),gpu_.Percentile(.5),gpu_.Count(),CpuEvidence(blocked_.Percentile(.5),gpuKnown));
     }
+    // Whether the render thread's blocked time shows a CPU limit (under 1 ms: never idle). Not on F12020VR's DX12 path:
+    // F1 2020 waits for the GPU on its own fences, inside what looks like busy time. There the GPU's load alone tells
+    // them apart (under 80% while slow: the CPU), and an unknown load proves neither.
+    bool blockedShowsCpu=true;
+    double CpuEvidence(double blocked,bool gpuKnown) const {return blockedShowsCpu?blocked:(gpuKnown?0.:-1.);}
     static constexpr double DipThreshold=.95,DipShare=.05;
     uint64_t SlowWindows() const {return slow_[size_t(Limit::Gpu)]+slow_[size_t(Limit::Cpu)]+slow_[size_t(Limit::Mixed)];}
     // What limited the slow seconds: none below 5% of windows, otherwise a
@@ -235,7 +249,7 @@ private:
     std::array<Bucket,TimelineCapacity> timeline_{};
     unsigned buckets_{};
     bool timelineTruncated_{};
-    double periodMs_{-1},waitMs_{},lastBoundary_{-1},windowStart_{-1},sessionStart_{-1},windowBusy_{},windowBlocked_{};
+    double periodMs_{-1},waitMs_{},lastBoundary_{-1},windowStart_{-1},sessionStart_{-1},windowBusy_{},windowBlocked_{},presentSinceBoundaryMs_{};
     bool frameStereo_{},frameScreen_{},previousStereo_{};
 };
 }
