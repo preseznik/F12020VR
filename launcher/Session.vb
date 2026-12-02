@@ -119,8 +119,9 @@ Public Class VrSessionOptions
     Public Property RuntimeManifest As String = ""
     Public Property WindowWidth As Integer
     Public Property WindowHeight As Integer
-    ' Lab runs: head-tracked stereo for the main view (ProJict 67f01b81), still experimental.
-    Public Property Stereo As Boolean
+    ' Head-tracked stereo for the main view (ProJict 67f01b81): the launcher's 3D setting, or True / False from the
+    ' lab's --stereo / --flat.
+    Public Property Stereo As Boolean?
     ' Lab runs: the stock DX12 executable with the session's journaled files but no proxy and no headset, for
     ' comparing the two renderers (ProJict b7916be0).
     Public Property LabDx12 As Boolean
@@ -238,6 +239,10 @@ Public Class VrSession
             Dim layers = VrLayerPreferences.Load(context).Bypasses
             Progress("Checking " & runtime.Name & " and the headset…", "Checking")
             Dim headset = VrRuntime.ReadHeadsetAsync(context, settings, selectedRuntime:=runtime, layers:=layers).GetAwaiter().GetResult()
+            ' Stereo copies each eye's game frame 1:1 into the headset (D3D12 copies don't scale), so the game renders at the
+            ' headset's per-eye size times the render scale. The virtual screen keeps the chosen window size.
+            Dim stereo = options.Stereo.GetValueOrDefault(settings.VrStereo)
+            Dim scene = If(stereo, headset.SceneSize(headset.EffectiveScale(settings.VrRenderScale)), New System.Drawing.Size(settings.VrWindowWidth, settings.VrWindowHeight))
             Dim logFolder = CreateLogFolder()
             status.LogFolder = logFolder
             Dim payload = If(options.Research, Package.ResearchProxyPayload, Package.ProxyPayload)
@@ -245,16 +250,16 @@ Public Class VrSession
             File.WriteAllLines(Path.Combine(logFolder, "session.txt"), {
                 "launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "game=" & context.GameRoot, "runtime=" & runtime.Mode & " " & runtime.ManifestPath,
                 "headset=" & headset.Summary(settings.VrRenderScale).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
-                "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
+                "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(options.Stereo, "1", "0"), "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & If(options.BenchmarkCamera = "", "", options.BenchmarkCamera & " " & options.BenchmarkTrack & " " & options.BenchmarkWeather & " cars=" & options.BenchmarkCars & " laps=" & options.BenchmarkLaps)})
             Progress("Preparing game files…")
             Dim benchmark = If(options.BenchmarkCamera = "", Nothing, SessionFiles.LabBenchmark(options.BenchmarkCamera, options.BenchmarkTrack, options.BenchmarkWeather, options.BenchmarkCars, options.BenchmarkLaps, options.BenchmarkHardwareSettings))
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
-            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(settings.VrWindowWidth, settings.VrWindowHeight, options.Stereo).Concat(options.GraphicsChanges).ToList(),
+            files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.VrDisplay(scene.Width, scene.Height, stereo).Concat(options.GraphicsChanges).ToList(),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
@@ -269,7 +274,10 @@ Public Class VrSession
             start.Environment("F12020VR_RECENTER_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.RecenterKey, settings.RecenterModifiers)
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
             If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
-            If options.Stereo Then start.Environment("F12020VR_STEREO") = "1"
+            If stereo Then
+                start.Environment("F12020VR_STEREO") = "1"
+                start.Environment("F12020VR_SCENE") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", scene.Width, scene.Height)
+            End If
             VrApiLayers.Configure(start, layers)
             If options.Research Then
                 For Each pair In options.ResearchEnvironment

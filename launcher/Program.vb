@@ -12,7 +12,8 @@ Imports System.Windows.Forms
 ' the research proxy), --benchmark <camera> [--track melbourne --weather clear --cars 20 --laps 1] to drive straight
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
-' --stereo, --lab-dx12 and --graphics element|attribute|value. The saved settings stay as they are.
+' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12 and --graphics
+' element|attribute|value. The saved settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
     Public Const CancelledLaunchExitCode As Integer = 1223
@@ -118,7 +119,7 @@ Public Module Program
     End Function
 
     Private Function SessionOptions(arguments As String()) As VrSessionOptions
-        Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = arguments.Contains("--stereo"), .LabDx12 = arguments.Contains("--lab-dx12"),
+        Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
                                                  .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture")}
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then

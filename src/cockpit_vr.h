@@ -31,7 +31,8 @@ void Publish(const EyeRequest& request) noexcept;
 void Withdraw() noexcept;
 // Which request the main view's camera used since the last call, or false when it was not seen.
 bool TakeUsed(uint64_t& id,unsigned& eye) noexcept;
-// Whether the main view's camera was set at all since the last call (with or without a request).
+// Whether the main view showed a 3D scene (the driving view) since the last call, with or without a request.
+// Intro videos, menus and loading screens never count: they stay on the virtual screen.
 bool TakeSeen() noexcept;
 // The back buffer's aspect (width / height), for recognising the main view.
 void SetSceneAspect(float aspect) noexcept;

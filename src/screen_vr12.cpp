@@ -25,6 +25,8 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr unsigned MaxRestarts=8;  // a back buffer the images no longer fit opens the session again at its size
 constexpr unsigned MaxCaptures=8;
+// The driving view must hold this many game frames in a row before 3D starts, so a scene change never flickers.
+constexpr unsigned EnterStereoFrames=45;
 
 std::atomic<Logger> logger{};
 void RuntimeLog(const char* message) noexcept {
@@ -48,6 +50,8 @@ struct ScreenState {
     std::optional<XrRuntime::Frame> pair;
     unsigned expectEye{};
     uint64_t expectId{},nextId{},pairs{},dropped{},fallbacks{};
+    bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
+    unsigned drivingFrames{};
     unsigned captures{},waits{},restarts{};
     UINT imageWidth{},imageHeight{};
     uint64_t sequence{};
@@ -108,7 +112,15 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
     state.folder=screen::EnvironmentPath(L"F12020VR_LOG_DIR");
     state.stereo=cockpit::Requested();
-    if(state.stereo) RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
+    if(state.stereo) {
+        RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
+        // The launcher sets the game's resolution to the headset's per-eye size times the render scale; each eye's image
+        // takes the back buffer 1:1, so the game's own size is the eye resolution.
+        char scene[32]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_SCENE",scene,sizeof(scene));
+        if(auto log=logger.load()) log("XR stereo eye resolution requested=%s back_buffer=%llux%u",length && length<sizeof(scene) ? scene : "unset",
+                                      static_cast<unsigned long long>(back.Width),back.Height);
+    }
     if(auto log=logger.load()) log("XR screen width=%.2f m distance=%.2f m recenter_key=%s tilt=%u lab_capture=%u",state.settings.placement.width,
                                   state.settings.placement.distance,state.settings.recenterKey.Describe().c_str(),unsigned(state.settings.recenterTilt),
                                   unsigned(state.captureRequested && !state.folder.empty()));
@@ -184,11 +196,13 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             if(log && state.dropped<=8)
                 log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
                     static_cast<unsigned long long>(state.expectId),eye,state.expectEye);
-            if(!seen) { ++state.fallbacks; return false; }
+            if(!seen) { state.drivingFrames=0; ++state.fallbacks; return false; }
         }
     } else if(!seen) {
-        ++state.fallbacks; // No main view (menus, loading): the virtual screen until it returns.
+        state.drivingFrames=0; ++state.fallbacks; // Not a 3D scene (intro videos, menus, loading): the virtual screen.
         return false;
+    } else if(++state.drivingFrames<EnterStereoFrames) {
+        return false; // The driving view must last a moment before 3D starts.
     }
     auto frame=state.xr.BeginFrame(++state.sequence);
     if(!frame) {
@@ -238,7 +252,12 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         const UINT width=UINT(desc.Width),height=desc.Height;
         if(state.stereo) {
             cockpit::SetSceneAspect(float(width)/float(height));
-            if(StereoPresent(state,back.Get(),width,height) || state.stopped) return;
+            const bool stereo=StereoPresent(state,back.Get(),width,height);
+            if(stereo!=state.lastStereo && state.switches<64) {
+                ++state.switches; state.lastStereo=stereo;
+                log("XR headset shows %s (pairs=%llu)",stereo ? "3D" : "the virtual screen",static_cast<unsigned long long>(state.pairs));
+            }
+            if(stereo || state.stopped) return;
         }
         auto frame=state.xr.BeginScreenFrame(++state.sequence);
         if(!frame) {

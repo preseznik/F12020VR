@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$SkipBuild, [string]$InnoCompiler = "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", [ValidateSet('Stable', 'Experimental')][string]$Channel = 'Stable')
+param([switch]$SkipBuild, [string]$InnoCompiler = "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", [ValidateSet('Stable', 'Experimental')][string]$Channel = 'Experimental')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (!$SkipBuild) { & "$PSScriptRoot/build.ps1" }
@@ -23,7 +23,7 @@ $capabilities = @{
     stereoVerified = $false
     experimentalInteractive = $false
     runtimes = @('vdxr', 'steamvr', 'other', 'system')
-    milestone = 'DX12: F1_2020_dx12.exe with the dxgi.dll proxy and background play; headset picture next'
+    milestone = 'DX12: head-tracked 3D in races (one eye per game frame at the headset resolution), menus on a flat screen'
 }
 $jsonEncoding = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText("$stage/runtime-capabilities.json", ($capabilities | ConvertTo-Json -Depth 3), $jsonEncoding)

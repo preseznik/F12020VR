@@ -191,8 +191,13 @@ Public Class LauncherSettings
     Public Property DiagnosticLogging As Boolean = False
     Public Property ExperimentalVrEnabled As Boolean = True
     Public Property VrRenderScale As Integer = 100
-    ' F1 2020's window during a VR session (windowed, journaled and restored afterwards). Until stereo rendering
-    ' sizes it from the headset, the player picks it (ProJict 4fc4a27b).
+    ' The render scales the launcher offers; the headset's own maximum still applies (HeadsetResolution.EffectiveScale).
+    Public Shared ReadOnly VrRenderScales As Integer() = {50, 60, 70, 80, 90, 100, 120, 150}
+    ' Head-tracked 3D for the main view (races, replays); menus and loading screens use the flat virtual screen. The
+    ' game then renders at the headset's per-eye size times the render scale instead of the window size below.
+    Public Property VrStereo As Boolean = True
+    ' F1 2020's window during a VR session on the flat virtual screen (windowed, journaled and restored afterwards;
+    ' ProJict 4fc4a27b).
     Public Shared ReadOnly VrWindowSizes As (Width As Integer, Height As Integer)() = {(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)}
     Public Property VrWindowWidth As Integer = 1920
     Public Property VrWindowHeight As Integer = 1080

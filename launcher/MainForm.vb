@@ -14,6 +14,8 @@ Public Class MainForm
     Private ReadOnly runtimeChoice As New ComboBox With {.Name = "RuntimeMode", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 320}
     Private ReadOnly runtimeCheck As New Button With {.Name = "CheckRuntime", .Text = "Check runtime and headset", .AutoSize = True}
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
+    Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving (intro videos, menus and loading screens stay on the flat screen)", .AutoSize = True}
+    Private ReadOnly scaleChoice As New ComboBox With {.Name = "VrRenderScale", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly diagnostics As New CheckBox With {.Name = "DiagnosticLogging", .Text = "Enable diagnostic logging", .AutoSize = True}
     Private ReadOnly desktop As New Button With {.Name = "Launch", .Text = "Launch", .AutoSize = True}
     Private ReadOnly vr As New Button With {.Name = "LaunchVr", .Text = "Launch VR", .AutoSize = True}
@@ -21,6 +23,11 @@ Public Class MainForm
     Private ReadOnly recover As New Button With {.Name = "RestoreOriginalFiles", .Text = "Restore original files", .AutoSize = True}
     Private ReadOnly logs As New Button With {.Name = "OpenLogs", .Text = "Open logs", .AutoSize = True}
     Private ReadOnly about As New Button With {.Name = "HelpAbout", .Text = "Help / About", .AutoSize = True, .Anchor = AnchorStyles.Right Or AnchorStyles.Top}
+    ' Shown when the startup check found a newer release (DIRT3VR's header notice); opens Help / About to install it.
+    Private ReadOnly updateNotice As New Button With {.Name = "UpdateAvailable", .AutoSize = True, .Visible = False, .Anchor = AnchorStyles.Right Or AnchorStyles.Top, .Margin = New Padding(0, 0, 8, 0)}
+    Private ReadOnly tips As New ToolTip()
+    Private ReadOnly lifetime As New Threading.CancellationTokenSource()
+    Private availableUpdate As ReleaseUpdate
     Private ReadOnly headers As New List(Of SectionHeader)
     Private ReadOnly sessionWatch As New System.Windows.Forms.Timer With {.Interval = 1000}
     Private ReadOnly files As SessionFiles
@@ -90,11 +97,9 @@ Public Class MainForm
                                          End Sub)
         AddHandler recover.Click, Async Sub() Await RestoreAsync(False)
         AddHandler logs.Click, Sub() Run(Sub() AboutForm.OpenFolder(Path.Combine(context.UserRoot, "logs")))
-        AddHandler about.Click, Sub()
-                                    Using dialog As New AboutForm(context)
-                                        dialog.ShowDialog(Me)
-                                    End Using
-                                End Sub
+        AddHandler about.Click, Sub() ShowAbout()
+        AddHandler updateNotice.Click, Sub() ShowAbout()
+        AddHandler Shown, Async Sub() Await StartupUpdateCheckAsync()
         AddHandler runtimeCheck.Click, Async Sub()
                                            runtimeCheck.Enabled = False
                                            Try
@@ -113,16 +118,18 @@ Public Class MainForm
 
     ' The logo beside the name, with Help / About on the right.
     Private Function BuildHeader() As Control
-        Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3, .RowCount = 1, .Margin = New Padding(0, 0, 0, 12)}
+        Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4, .RowCount = 1, .Margin = New Padding(0, 0, 0, 12)}
         header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         header.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+        header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         header.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         header.Controls.Add(New PictureBox With {.Name = "Logo", .Image = LauncherArt.Logo(), .SizeMode = PictureBoxSizeMode.Zoom, .Size = New Size(84, 84), .Margin = New Padding(0, 0, 16, 0), .AccessibleName = "F12020VR logo"}, 0, 0)
         Dim names As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Anchor = AnchorStyles.Left, .Margin = New Padding(0)}
         names.Controls.Add(New Label With {.Text = "F12020VR", .Font = New Font("Segoe UI", 20, FontStyle.Bold), .AutoSize = True, .Margin = New Padding(0)})
         names.Controls.Add(New Label With {.Name = "Subtitle", .Text = "VR for F1 2020 · version " & BuildInfo.Version & If(BuildInfo.Channel = "Experimental", " (Experimental)", ""), .AutoSize = True, .Margin = New Padding(2, 2, 0, 0)})
         header.Controls.Add(names, 1, 0)
-        header.Controls.Add(about, 2, 0)
+        header.Controls.Add(updateNotice, 2, 0)
+        header.Controls.Add(about, 3, 0)
         Return header
     End Function
 
@@ -141,6 +148,17 @@ Public Class MainForm
         LauncherLayout.StyleChoice(runtimeChoice, Me)
         LauncherLayout.Field(section, "OpenXR runtime", runtimeChoice)
         LauncherLayout.Field(section, "Headset", runtimeCheck)
+        stereo.Checked = settings.VrStereo
+        LauncherLayout.Field(section, "3D", stereo)
+        For Each item In LauncherSettings.VrRenderScales
+            scaleChoice.Items.Add(item & "%")
+        Next
+        Dim scaleIndex = Array.IndexOf(LauncherSettings.VrRenderScales, settings.VrRenderScale)
+        scaleChoice.SelectedIndex = If(scaleIndex >= 0, scaleIndex, Array.IndexOf(LauncherSettings.VrRenderScales, 100))
+        LauncherLayout.StyleChoice(scaleChoice, Me)
+        LauncherLayout.Field(section, "3D render scale", scaleChoice)
+        section.Controls.Add(New Label With {.Name = "VrRenderScaleNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
+            .Text = "In 3D, F1 2020 renders at the headset's per-eye resolution times this scale (Check runtime and headset shows it). Lower it for a higher frame rate."})
         For Each item In LauncherSettings.VrWindowSizes
             windowChoice.Items.Add(item.Width & " × " & item.Height)
         Next
@@ -148,7 +166,7 @@ Public Class MainForm
         LauncherLayout.StyleChoice(windowChoice, Me)
         LauncherLayout.Field(section, "Game window", windowChoice)
         section.Controls.Add(New Label With {.Name = "VrWindowNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8),
-            .Text = "During a VR session F1 2020 runs in a window of this size. Your display settings come back when the game closes."})
+            .Text = "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."})
     End Sub
 
     Private Sub BuildDiagnostics(body As Control)
@@ -161,6 +179,8 @@ Public Class MainForm
         settings.RuntimeMode = RuntimeModes(Math.Max(0, runtimeChoice.SelectedIndex))
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
+        settings.VrStereo = stereo.Checked
+        If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
         settings.DiagnosticLogging = diagnostics.Checked
         settings.Validate()
     End Sub
@@ -178,7 +198,7 @@ Public Class MainForm
             valid = True
             state.Text = If(SessionActive, "A VR session is running. F12020VR restores the original files when F1 2020 closes.",
                             If(files.Pending, "Files from an earlier VR session have not been restored yet. Choose Restore original files.",
-                               "Supported F1 2020 found (Steam build 6711724). Early build: F12020VR now runs the DirectX 12 version; the headset picture for it comes next."))
+                               "Supported F1 2020 found (Steam build 6711724). Launch VR shows the race in head-tracked 3D; menus and loading screens appear on a flat screen in front of you."))
         Catch ex As IOException
             state.Text = ex.Message
         End Try
@@ -301,7 +321,61 @@ Public Class MainForm
         preferences.Save(context)
     End Sub
 
+    Private Sub ShowAbout()
+        Dim changed = False
+        Using dialog As New AboutForm(context, availableUpdate, blocker:=AddressOf UpdateBlocker)
+            AddHandler dialog.UpdatePreferenceChanged, Sub()
+                                                           changed = True : availableUpdate = Nothing : updateNotice.Visible = False
+                                                       End Sub
+            dialog.ShowDialog(Me)
+        End Using
+        If changed AndAlso Not IsDisposed Then
+            Dim recheck = StartupUpdateCheckAsync()
+        End If
+    End Sub
+
+    ' Setup needs F1 2020 closed and the original files back.
+    Private Function UpdateBlocker() As String
+        If busy OrElse SessionActive Then Return "Close F1 2020 and wait until the launcher has restored the original files, then update."
+        Return ""
+    End Function
+
+    Private Async Function StartupUpdateCheckAsync() As Task
+        If Not UpdateService.IsInstalledPackage(context) Then Return
+        Await CheckForUpdateAsync(AddressOf CheckReleaseAsync)
+    End Function
+
+    Private Async Function CheckReleaseAsync(token As Threading.CancellationToken) As Task(Of ReleaseUpdate)
+        Using client = UpdateService.CreateClient()
+            Return Await New UpdateService(client).CheckAsync(BuildInfo.Version, UpdatePreferences.Load(context).IncludeExperimentalReleases, token)
+        End Using
+    End Function
+
+    ' Quiet: a failed check, or no public releases yet, shows nothing (public for the launcher tests).
+    Public Async Function CheckForUpdateAsync(check As Func(Of Threading.CancellationToken, Task(Of ReleaseUpdate))) As Task
+        Dim result As ReleaseUpdate
+        Try
+            result = Await check(lifetime.Token)
+        Catch ex As Exception
+            Return
+        End Try
+        If IsDisposed OrElse result Is Nothing Then Return
+        If result.IsExperimental AndAlso Not UpdatePreferences.Load(context).IncludeExperimentalReleases Then Return
+        availableUpdate = result
+        updateNotice.Text = "Update available: " & result.Version.Text
+        updateNotice.Visible = True
+        tips.SetToolTip(updateNotice, result.Describe() & " is available. Click to download and install it.")
+    End Function
+
+    ' The update found at startup, if any (for the launcher tests).
+    Public ReadOnly Property FoundUpdate As ReleaseUpdate
+        Get
+            Return availableUpdate
+        End Get
+    End Property
+
     Protected Overrides Sub OnFormClosed(e As FormClosedEventArgs)
+        lifetime.Cancel() : tips.Dispose()
         sessionWatch.Stop()
         monitor?.Dispose()
         ' Only the handle: the session process keeps running and restores the files when the game closes.

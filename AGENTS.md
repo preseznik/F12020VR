@@ -40,7 +40,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   person only for what needs one (driving, comfort).
 - Run sessions through the launcher, not scripts: `F12020VR.exe --launch --quiet --background` from
   `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
-  `--stop-after <s>`, `--window 1280x720`, `--diagnostics`, `--benchmark cockpit --track melbourne` (a journaled
+  `--stop-after <s>`, `--window 1280x720` (the flat screen's size), `--stereo` / `--flat` (head-tracked 3D or the
+  virtual screen, whatever the saved 3D setting; 3D renders at the headset's per-eye size times the render scale),
+  `--diagnostics`, `--benchmark cockpit --track melbourne` (a journaled
   benchmark file: straight into a race), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
   can't capture D3D12 images), `--runtime-manifest <json>` (xr-sim x64:
@@ -57,6 +59,15 @@ pwsh tools/package.ps1 -Channel Experimental   # ZIP + Inno Setup 7 Setup.exe + 
 ```
 
 `docs/` and `tests/` are kept in the local checkout only, as in DIRT3VR.
+
+## Releases and updates
+
+GitHub repository `preseznik/F12020VR`. The launcher updates from its GitHub Releases like DIRT3VR, DiRT2VR and
+GRID2VR (`launcher/Updates.vb`): tag `vX.Y.Z`, asset `F12020VR-<version>-Setup.exe` (GitHub's SHA-256 digest is
+checked), Experimental releases marked as prereleases. F12020VR starts in the Experimental ring (`tools/package.ps1`
+defaults to `-Channel Experimental`); Stable builds only see Stable releases, and Experimental builds can return to the
+newest Stable one. The update check reads the releases without signing in, so they must be in a public repository:
+the repository is private until the first release and goes public with it (the user's decision, 2026-12-02).
 
 ## Commits
 

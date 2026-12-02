@@ -2,6 +2,8 @@
 #include "eye_camera.h"
 #include <windows.h>
 #include <MinHook.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -51,6 +53,69 @@ std::atomic<float> sceneAspect{};
 std::atomic<uintptr_t> mainHandler{};
 std::atomic<unsigned> reports{};
 
+// The scenes the headset shows in 3D. Everything else (intro videos, menus, loading screens) stays on the virtual
+// screen; further scenes are added one by one (ProJict 0e7d894a). The main view's camera runs all the time, so the
+// scene is told by the camera itself (docs/research/dx12-camera.md, survey of 2026-12-02):
+// - intro videos: far 15 km but the camera at the world origin (no scene placed);
+// - the menu scene: far 256 m or 1 km;
+// - the loading screen: far 15 km with a 4.7 degree lens;
+// - driving: far 15 km, a lens of about 50 degrees, the camera on the track.
+// The latest lens and place of the main view's camera (job threads).
+std::atomic<float> mainFar{},mainWidth{},mainX{},mainY{},mainZ{};
+
+bool DrivingView() noexcept {
+    const float farPlane=mainFar.load(std::memory_order_relaxed),width=mainWidth.load(std::memory_order_relaxed);
+    const float x=mainX.load(std::memory_order_relaxed),y=mainY.load(std::memory_order_relaxed),z=mainZ.load(std::memory_order_relaxed);
+    // width = 2 tan(fov / 2): 0.3 is 17 degrees, 4 is 127 degrees.
+    return farPlane>=5000.f && width>=.3f && width<=4.f && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && x*x+y*y+z*z>=1.f;
+}
+
+// Diagnostics (F12020VR_DIAGNOSTICS=1): every perspective camera's projection and position, logged when it first
+// appears and whenever its lens or its place changes, to tell the race view from intros and menus (bounded).
+struct SurveyEntry { uintptr_t handler; float width,height,nearPlane,farPlane,x,y,z; unsigned commands,lines; };
+std::mutex surveyMutex;
+std::array<SurveyEntry,32> survey{};
+unsigned surveyUsed{},surveyLines{};
+bool surveyOn{};
+constexpr unsigned SurveyLines=400;
+
+bool Changed(float a,float b,float tolerance) noexcept { return std::fabs(a-b)>tolerance*std::max(1.f,std::fabs(a)); }
+
+void Survey(uintptr_t handler,int type,const float* payload) noexcept {
+    if(!surveyOn || !logger) return;
+    try {
+        const float* p=type==SetCamera ? payload+profile->cameraParameters : type==SetProjection ? payload : nullptr;
+        const float* w=type==SetCamera ? payload+profile->cameraWorld : type==SetWorld ? payload : nullptr;
+        if(p && !eyecamera::PlainPerspective(p)) return;
+        std::lock_guard lock(surveyMutex);
+        if(surveyLines>=SurveyLines) return;
+        SurveyEntry* entry{};
+        for(unsigned i=0;i<surveyUsed;++i) if(survey[i].handler==handler) { entry=&survey[i]; break; }
+        if(!entry) {
+            if(!p || surveyUsed>=survey.size()) return; // a handler joins with its first projection
+            entry=&survey[surveyUsed++]; *entry={handler,0,0,0,0,0,0,0,0,0};
+        }
+        ++entry->commands;
+        bool report=entry->commands==1;
+        if(p) {
+            report|=Changed(entry->width,p[eyecamera::Width],.01f) || Changed(entry->height,p[eyecamera::Height],.01f) ||
+                    Changed(entry->nearPlane,p[0x2c/4],.01f) || Changed(entry->farPlane,p[0x30/4],.01f);
+            entry->width=p[eyecamera::Width]; entry->height=p[eyecamera::Height]; entry->nearPlane=p[0x2c/4]; entry->farPlane=p[0x30/4];
+        }
+        if(w) {
+            // A move of more than 50 m: another place (menu garage, track), not driving.
+            const float dx=w[12]-entry->x,dy=w[13]-entry->y,dz=w[14]-entry->z;
+            report|=std::sqrt(dx*dx+dy*dy+dz*dz)>50.f;
+            entry->x=w[12]; entry->y=w[13]; entry->z=w[14];
+        }
+        if(!report || entry->lines>=24) return; // the rear-view mirrors switch lens every frame
+        ++surveyLines; ++entry->lines;
+        logger("XR camera survey handler=%p type=%d main=%u width=%.4f height=%.4f near=%.3f far=%.1f pos=(%.1f,%.1f,%.1f) commands=%u driving=%u",
+               reinterpret_cast<void*>(handler),type,unsigned(handler==mainHandler.load()),entry->width,entry->height,entry->nearPlane,entry->farPlane,
+               entry->x,entry->y,entry->z,entry->commands,unsigned(handler==mainHandler.load() && DrivingView()));
+    } catch(...) { }
+}
+
 bool ReadRequest(EyeRequest& output) noexcept {
     for(unsigned attempt=0;attempt<8;++attempt) {
         const auto before=requestSequence.load(std::memory_order_acquire);
@@ -87,7 +152,18 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         if(!command || !payload || !profile) return;
         const int type=*command;
         if(type!=SetWorld && type!=SetProjection && type!=SetCamera) return;
+        Survey(handler,type,payload);
         if(!MainView(handler,type,payload)) return;
+        // The game's own values, before an eye replaces them.
+        if(type==SetCamera || type==SetProjection) {
+            const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
+            mainFar.store(p[0x30/4],std::memory_order_relaxed); mainWidth.store(p[f12020vr::eyecamera::Width],std::memory_order_relaxed);
+        }
+        if(type==SetCamera || type==SetWorld) {
+            const float* w=type==SetCamera ? payload+profile->cameraWorld : payload;
+            mainX.store(w[12],std::memory_order_relaxed); mainY.store(w[13],std::memory_order_relaxed); mainZ.store(w[14],std::memory_order_relaxed);
+        }
+        if(!DrivingView()) return; // not a 3D scene: no eye, and the Present thread shows the virtual screen
         seen.store(true,std::memory_order_release);
         if(!requestActive.load(std::memory_order_acquire)) return;
         EyeRequest eye;
@@ -115,6 +191,8 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
     static bool installed{};
     std::call_once(once,[&] {
         logger=log; observer=cameraObserver;
+        wchar_t diagnostics[8]{};
+        surveyOn=GetEnvironmentVariableW(L"F12020VR_DIAGNOSTICS",diagnostics,8)==1 && diagnostics[0]==L'1';
         const auto& selected=Profiles[executable==Executable::Dx12 ? 1 : 0];
         imageBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         auto* target=reinterpret_cast<uint8_t*>(imageBase+selected.handlerRva);
