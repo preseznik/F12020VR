@@ -203,6 +203,21 @@ Public Class LauncherSettings
     ' Steady camera in VR (ProJict 463ba39c, DIRT3VR's CockpitSteady): F1 2020's own camera movement (G-force push and
     ' tilt, rotation lag, cornering roll, look to apex) and shakes off in VR sessions (src/steady_camera.h).
     Public Property VrSteadyCamera As Boolean = True
+    ' Controls > Driving > Cockpit steering wheel (ProJict 717c3ff5, src/cockpit_wheel.h), VR sessions: "game" (F1 2020
+    ' turns the cockpit wheel 180° each way at full steering, whatever the real wheel's rotation) or "follow" (the wheel
+    ' and the driver's hands turn degree for degree with the real wheel up to the game's 180°, then stay there).
+    ' WheelRotation is the real wheel's rotation lock to lock: the player's rig, so Defaults keep it and settings profiles
+    ' leave it out.
+    Public Shared ReadOnly CockpitWheels As String() = {"game", "follow"}
+    Public Const MinWheelRotation As Integer = 180
+    Public Const MaxWheelRotation As Integer = 2520
+    Public Property CockpitWheel As String = "game"
+    Public Property WheelRotation As Integer = 900
+
+    ' F12020VR_WHEEL_ROTATION for the game: the rotation with Follow, "" for the game's own wheel.
+    Public Function WheelRotationEnvironment() As String
+        Return If(CockpitWheel = "follow", WheelRotation.ToString(Globalization.CultureInfo.InvariantCulture), "")
+    End Function
 
     ' F12020VR_FLAT_VIEWS: the parts kept on the flat screen ("" for none).
     Public Function FlatViewsEnvironment() As String
@@ -393,6 +408,10 @@ Public Class LauncherSettings
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
         If Not VrAntiAliasingModes.Contains(VrAntiAliasing) Then Throw New IOException("Choose CMAA2 or Off for anti-aliasing in 3D.")
+        If Not CockpitWheels.Contains(CockpitWheel) Then Throw New IOException("Choose Default or Follow for the cockpit steering wheel.")
+        If WheelRotation < MinWheelRotation OrElse WheelRotation > MaxWheelRotation Then
+            Throw New IOException("Choose a wheel rotation from " & MinWheelRotation & "° to " & MaxWheelRotation & "°.")
+        End If
         If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then
             Throw New IOException("Choose a HUD distance of 0.15-20 m, a size of 10-200 %, sideways -100 to 100 cm and height -100 to 60 cm.")
         End If

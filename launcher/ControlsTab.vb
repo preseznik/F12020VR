@@ -10,8 +10,10 @@ Imports System.Windows.Forms
 ' - Driving controls: bindings, calibration and each wheel's force feedback (DrivingControlsForm.vb, from DIRT3VR),
 '   which sessions write into F1 2020's own device presets (SessionPresets.vb, docs/research/driving-controls.md), so
 '   players needn't use F1 2020's Controls menu. The window saves them itself (driving-controls.json).
+' - Cockpit steering wheel: Default or Follow and the real wheel's rotation (GRIDAUTOSPORTVR's Controls > Driving >
+'   Cockpit steering wheel; src/cockpit_wheel.h, docs/research/cockpit-wheel.md). Hide driver is not built yet.
 ' - Controllers: the Live input and force feedback window (DrivingInputMonitor.vb) with F1 2020's own presets.
-' The other mods' wheel rotation and force feedback shaping are not carried: F1 2020 drives force feedback itself.
+' The other mods' force feedback shaping is not carried: F1 2020 drives force feedback itself.
 ' Everything else here is kept with Save settings or Launch VR, like the rest of the launcher.
 Public NotInheritable Class ControlsTab
     Private ReadOnly owner As Form
@@ -30,6 +32,11 @@ Public NotInheritable Class ControlsTab
     Private ReadOnly liveInput As New Button With {.Name = "LiveInput", .Text = "Live input and force feedback…", .AutoSize = True}
     Private ReadOnly drivingButton As New Button With {.Name = "DrivingControls", .Text = "Driving controls…", .AutoSize = True}
     Private ReadOnly drivingSummary As New Label With {.Name = "DrivingControlsSummary", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False}
+    ' Cockpit steering wheel: LauncherSettings.CockpitWheels in order; the rotation in steps of 10°.
+    Private Shared ReadOnly CockpitWheelLabels As String() = {"Default (game)", "Follow"}
+    Private ReadOnly cockpitWheel As New ComboBox With {.Name = "CockpitWheel", .AccessibleName = "Cockpit steering wheel", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
+    Private ReadOnly wheelRotation As New ValueSlider("WheelRotation", LauncherSettings.MinWheelRotation \ 10, LauncherSettings.MaxWheelRotation \ 10, 90,
+                                                      valueLabels:=Enumerable.Range(LauncherSettings.MinWheelRotation \ 10, (LauncherSettings.MaxWheelRotation - LauncherSettings.MinWheelRotation) \ 10 + 1).Select(Function(tens) (tens * 10).ToString(Globalization.CultureInfo.InvariantCulture) & "°").ToArray())
     Private ReadOnly names As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
     Private recenterKey, recenterModifiers, toggleKey, toggleModifiers As Integer
     Private recenterDevice As RecenterDeviceBinding
@@ -44,6 +51,7 @@ Public NotInheritable Class ControlsTab
         toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
         recenterDevice = settings.RecenterDevice
         keepLevel.Checked = settings.RecenterKeepLevel
+        ShowCockpitWheel(settings)
         For Each item In If(settings.ControllerNames, New Dictionary(Of String, String)())
             names(item.Key) = item.Value
         Next
@@ -141,6 +149,16 @@ Public NotInheritable Class ControlsTab
                                             UpdateDrivingSummary()
                                         End Sub
         UpdateDrivingSummary()
+        Dim wheelSection = LauncherLayout.Section(body, "Cockpit steering wheel")
+        cockpitWheel.Items.AddRange(CockpitWheelLabels)
+        LauncherLayout.StyleChoice(cockpitWheel, owner)
+        LauncherLayout.Field(wheelSection, "Cockpit wheel", cockpitWheel)
+        LauncherLayout.Field(wheelSection, "Your wheel's rotation", wheelRotation)
+        wheelSection.Controls.Add(Note("CockpitWheelNote", "F1 2020 turns the steering wheel in the cockpit 180° each way at full steering, whatever your wheel's rotation. Follow keeps the driver: the wheel and hands turn with yours, degree for degree, up to the game's 180°, and stay there as you turn further. Set Your wheel's rotation to the rotation in your wheel's driver software (G HUB, Fanatec, Thrustmaster), lock to lock, with F1 2020 using all of it (no steering saturation). Handling and force feedback are unchanged. VR sessions only."))
+        tips.SetToolTip(cockpitWheel, "Default: F1 2020's own wheel, 180° each way at full steering. Follow: the cockpit wheel turns with yours up to 180° each way.")
+        tips.SetToolTip(wheelRotation, "Your wheel's rotation lock to lock, as set in its driver software (900° is common). Used by Follow.")
+        AddHandler cockpitWheel.SelectedIndexChanged, Sub() wheelRotation.Enabled = cockpitWheel.SelectedIndex > 0
+        ShowCockpitWheel(Nothing)
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
         section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
@@ -155,6 +173,16 @@ Public NotInheritable Class ControlsTab
     Private Sub UpdateDrivingSummary()
         Dim saved = DrivingControls.TryLoad(context)
         drivingSummary.Text = If(saved Is Nothing, "The saved driving controls could not be read; sessions use F1 2020's presets.", saved.Describe())
+    End Sub
+
+    ' The cockpit wheel's mode and rotation from settings (Nothing: what the tab was created with, once its items exist).
+    Private shownWheel As (Mode As String, Rotation As Integer) = ("game", 900)
+    Private Sub ShowCockpitWheel(settings As LauncherSettings)
+        If settings IsNot Nothing Then shownWheel = (settings.CockpitWheel, settings.WheelRotation)
+        wheelRotation.Value = Math.Clamp(shownWheel.Rotation \ 10, LauncherSettings.MinWheelRotation \ 10, LauncherSettings.MaxWheelRotation \ 10)
+        If cockpitWheel.Items.Count = 0 Then Return
+        cockpitWheel.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.CockpitWheels, shownWheel.Mode))
+        wheelRotation.Enabled = cockpitWheel.SelectedIndex > 0
     End Sub
 
     ' Device names for the wheel button labels.
@@ -172,6 +200,8 @@ Public NotInheritable Class ControlsTab
         settings.ToggleVrKey = toggleKey : settings.ToggleVrModifiers = toggleModifiers
         settings.RecenterDevice = recenterDevice
         settings.RecenterKeepLevel = keepLevel.Checked
+        settings.CockpitWheel = LauncherSettings.CockpitWheels(Math.Max(0, cockpitWheel.SelectedIndex))
+        settings.WheelRotation = wheelRotation.Value * 10
         settings.RememberControllers(names)
     End Sub
 
@@ -181,6 +211,7 @@ Public NotInheritable Class ControlsTab
         toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
         recenterDevice = settings.RecenterDevice
         keepLevel.Checked = settings.RecenterKeepLevel
+        ShowCockpitWheel(settings)
         UpdateLabels()
     End Sub
 

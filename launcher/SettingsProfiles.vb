@@ -15,6 +15,8 @@ Public Class ProfileValues
     Public Property Vr3dCarViews As Boolean = True
     Public Property Vr3dCinematic As Boolean = True
     Public Property VrSteadyCamera As Boolean = True
+    ' The cockpit wheel's mode; the wheel's rotation belongs to the rig.
+    Public Property CockpitWheel As String = "game"
     Public Property VrRenderScale As Integer = 100
     Public Property VrFieldOfView As Integer = 100
     Public Property VrHelmetView As Boolean
@@ -49,7 +51,7 @@ Public Class ProfileValues
         Return New ProfileValues With {
             .ModernInterface = value.ModernInterface, .RuntimeMode = value.RuntimeMode, .DiagnosticLogging = value.DiagnosticLogging,
             .SkipIntroVideos = value.SkipIntroVideos, .VrStereo = value.VrStereo, .Vr3dCarViews = value.Vr3dCarViews, .Vr3dCinematic = value.Vr3dCinematic,
-            .VrSteadyCamera = value.VrSteadyCamera, .VrRenderScale = value.VrRenderScale, .VrFieldOfView = value.VrFieldOfView, .VrHelmetView = value.VrHelmetView,
+            .VrSteadyCamera = value.VrSteadyCamera, .CockpitWheel = value.CockpitWheel, .VrRenderScale = value.VrRenderScale, .VrFieldOfView = value.VrFieldOfView, .VrHelmetView = value.VrHelmetView,
             .VrAntiAliasing = value.VrAntiAliasing, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair,
             .VrGraphicsQuality = New Dictionary(Of String, String)(value.VrGraphicsQuality),
             .VrWindowWidth = value.VrWindowWidth, .VrWindowHeight = value.VrWindowHeight,
@@ -67,7 +69,7 @@ Public Class ProfileValues
         Dim result = LauncherDefaults.Copy(local)
         result.ModernInterface = ModernInterface : result.RuntimeMode = If(RuntimeMode, "system") : result.DiagnosticLogging = DiagnosticLogging
         result.SkipIntroVideos = SkipIntroVideos : result.VrStereo = VrStereo : result.Vr3dCarViews = Vr3dCarViews : result.Vr3dCinematic = Vr3dCinematic
-        result.VrSteadyCamera = VrSteadyCamera : result.VrRenderScale = VrRenderScale : result.VrFieldOfView = VrFieldOfView : result.VrHelmetView = VrHelmetView
+        result.VrSteadyCamera = VrSteadyCamera : result.CockpitWheel = If(CockpitWheel, "game") : result.VrRenderScale = VrRenderScale : result.VrFieldOfView = VrFieldOfView : result.VrHelmetView = VrHelmetView
         result.VrAntiAliasing = If(VrAntiAliasing, "cmaa2") : result.LighterReflections = LighterReflections : result.SharedOncePerPair = SharedOncePerPair
         result.VrGraphicsQuality = New Dictionary(Of String, String)(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         result.VrWindowWidth = VrWindowWidth : result.VrWindowHeight = VrWindowHeight
@@ -94,12 +96,12 @@ Public NotInheritable Class LauncherDefaults
     End Function
 
     ' Every launcher choice back to its default, except what belongs to this PC: where the VR runtimes are installed,
-    ' the names of controllers seen, and the seat (the player's rig).
+    ' the names of controllers seen, and the seat and the wheel's rotation (the player's rig).
     Public Shared Function All(current As LauncherSettings) As LauncherSettings
         Dim result As New LauncherSettings With {
             .SteamRuntimeManifest = current.SteamRuntimeManifest, .OtherRuntimeManifest = current.OtherRuntimeManifest,
             .VdxrRuntimeManifest = current.VdxrRuntimeManifest, .ExperimentalVrEnabled = current.ExperimentalVrEnabled,
-            .SeatRightMm = current.SeatRightMm, .SeatUpMm = current.SeatUpMm, .SeatForwardMm = current.SeatForwardMm}
+            .SeatRightMm = current.SeatRightMm, .SeatUpMm = current.SeatUpMm, .SeatForwardMm = current.SeatForwardMm, .WheelRotation = current.WheelRotation}
         For Each item In If(current.ControllerNames, New Dictionary(Of String, String)())
             result.ControllerNames(item.Key) = item.Value
         Next

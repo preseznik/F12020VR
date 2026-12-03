@@ -191,7 +191,8 @@ void LoadGameKeys() {
     static const struct { const wchar_t* name; USHORT key; } names[]={
         {L"RETURN",VK_RETURN},{L"ESCAPE",VK_ESCAPE},{L"UP",VK_UP},{L"DOWN",VK_DOWN},{L"LEFT",VK_LEFT},{L"RIGHT",VK_RIGHT},
         {L"SPACE",VK_SPACE},{L"BACK",VK_BACK},{L"PRIOR",VK_PRIOR},{L"NEXT",VK_NEXT},{L"Q",'Q'},{L"E",'E'},{L"F1",VK_F1},{L"F3",VK_F3},
-        {L"F5",VK_F5},{L"F6",VK_F6},{L"F7",VK_F7},{L"F8",VK_F8},{L"F12",VK_F12},{L"TAB",VK_TAB}};
+        {L"F5",VK_F5},{L"F6",VK_F6},{L"F7",VK_F7},{L"F8",VK_F8},{L"F12",VK_F12},{L"TAB",VK_TAB},
+        {L"COMMA",VK_OEM_COMMA},{L"PERIOD",VK_OEM_PERIOD}};
     const std::wstring all(text,length);
     size_t position=0;
     while(position<all.size()) {

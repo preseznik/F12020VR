@@ -11,6 +11,8 @@
 #include "scene_constants.h"
 #include "steady_camera.h"
 #include "direct_start.h"
+#include "research_wheel.h"
+#include "cockpit_wheel.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -132,6 +134,10 @@ void Initialize() {
         }
         // Direct start (direct_start.h): the benchmark start with the player driving, in VR and on the monitor.
         if(directstart::Requested()) directstart::Install(Log);
+        // Research (research_wheel.h, lab only): the cockpit wheel trace.
+        if(researchwheel::Requested()) researchwheel::Install(Log);
+        // Controls > Driving > Cockpit steering wheel: Follow (cockpit_wheel.h), VR sessions.
+        if(state.vr) if(const int rotation=cockpitwheel::RequestedRotation()) cockpitwheel::Install(rotation,Log);
         // Steady camera in VR (steady_camera.h): the game's own camera movement and shakes off for the session.
         if(state.vr && steadycamera::Requested()) steadycamera::Install(Log);
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.

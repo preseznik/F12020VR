@@ -150,6 +150,9 @@ Public Class VrSessionOptions
     Public Property FlatViews As String
     ' Lab runs: Steady camera in VR on or off for this session only (Nothing = the saved choice).
     Public Property SteadyCamera As Boolean?
+    ' Lab runs: Controls > Driving > Cockpit steering wheel for this session only ("" and 0 = the saved choices).
+    Public Property CockpitWheel As String = ""
+    Public Property WheelRotation As Integer
     ' Lab runs: a VR quality preset for this session only ("game" for the game's own settings, "" = the saved choices).
     Public Property QualityPreset As String = ""
     ' Lab runs: straight into a race through F1 2020's benchmark mode with this onboard camera ("" = the menus).
@@ -285,6 +288,8 @@ Public Class VrSession
             If options.HelmetView Then settings.VrHelmetView = True
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
             If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
+            If options.CockpitWheel <> "" Then settings.CockpitWheel = options.CockpitWheel
+            If options.WheelRotation > 0 Then settings.WheelRotation = options.WheelRotation
             If options.FlatViews IsNot Nothing Then
                 settings.Vr3dCarViews = Not options.FlatViews.Split(","c).Contains("car") : settings.Vr3dCinematic = Not options.FlatViews.Split(","c).Contains("cinematic")
             End If
@@ -314,7 +319,7 @@ Public Class VrSession
                 "headset=" & headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
                 "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
-                "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
+                "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "cockpit_wheel=" & settings.CockpitWheel & If(settings.CockpitWheel = "follow", " " & settings.WheelRotation, ""), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
@@ -350,6 +355,13 @@ Public Class VrSession
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
             ' Steady camera in VR: the game's own camera movement and shakes off, in 3D and on the virtual screen alike.
             start.Environment("F12020VR_STEADY_CAMERA") = If(settings.VrSteadyCamera, "1", "0")
+            ' Controls > Driving > Cockpit steering wheel: Follow turns the cockpit wheel with the real one (src/cockpit_wheel.h).
+            Dim rotation = settings.WheelRotationEnvironment()
+            If rotation <> "" Then
+                start.Environment("F12020VR_WHEEL_ROTATION") = rotation
+            Else
+                start.Environment.Remove("F12020VR_WHEEL_ROTATION")
+            End If
             ' The Toggle VR key (F6 unless the player chose another or none): 3D or the virtual screen during a 3D session.
             If settings.ToggleVrKey <> 0 Then
                 start.Environment("F12020VR_TOGGLE_KEY") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1}", settings.ToggleVrKey, settings.ToggleVrModifiers)

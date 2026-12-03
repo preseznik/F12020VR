@@ -14,7 +14,8 @@ Imports System.Windows.Forms
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
 ' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
-' controller button would make) and --driving-controls <json> (Controls > Driving's file for this session).
+' controller button would make), --driving-controls <json> (Controls > Driving's file for this session) and
+' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session).
 ' The saved settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
@@ -136,6 +137,17 @@ Public Module Program
         If steady <> "" Then
             If steady <> "on" AndAlso steady <> "off" Then Throw New ArgumentException("--steady-camera takes on or off.")
             result.SteadyCamera = steady = "on"
+        End If
+        result.CockpitWheel = Argument(arguments, "--cockpit-wheel", "")
+        If result.CockpitWheel <> "" AndAlso Not LauncherSettings.CockpitWheels.Contains(result.CockpitWheel) Then Throw New ArgumentException("--cockpit-wheel takes game or follow.")
+        Dim rotation = Argument(arguments, "--wheel-rotation", "")
+        If rotation <> "" Then
+            Dim degrees As Integer
+            If Not Integer.TryParse(rotation, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, degrees) OrElse
+               degrees < LauncherSettings.MinWheelRotation OrElse degrees > LauncherSettings.MaxWheelRotation Then
+                Throw New ArgumentException("--wheel-rotation takes " & LauncherSettings.MinWheelRotation & " to " & LauncherSettings.MaxWheelRotation & " (degrees lock to lock).")
+            End If
+            result.WheelRotation = degrees
         End If
         Dim flat = Argument(arguments, "--flat-views", "")
         If flat <> "" Then
