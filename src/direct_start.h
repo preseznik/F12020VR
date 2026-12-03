@@ -7,6 +7,10 @@
 // 5-byte nop: the car keeps the controller the session gave it. The call's result is unused and the instructions after
 // it reload every register they read, so nothing else changes. DIRT3VR and DiRT2VR made the same change in DiRT 3 and
 // DiRT 2.
+// The benchmark forces its camera_mode only at lights out (onStartLightsComplete, e058c0), so until then F1 2020 shows
+// its default onboard camera, the T-cam. Install also hooks GameModeBenchmark::update (e07210, register-transparent
+// thunk in direct_start_x64.asm) to set the run's forced camera, with the same call onStartLightsComplete makes, as soon
+// as the followed car is in the camera manager, and again whenever F1 2020 puts its T-cam back before lights out.
 namespace f12020vr::directstart {
 using Logger=void (*)(const char*,...);
 // F12020VR_DIRECT_START=1, or the lab's F12020VR_RESEARCH_DIRECT_START=1.
