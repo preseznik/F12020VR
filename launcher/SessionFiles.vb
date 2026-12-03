@@ -6,7 +6,8 @@ Imports System.Xml
 ' DiRT2VR's launcher/Transactions.vb GraphicsTransaction (05d3cf9); neither depends on the game. F1 2020 has two
 ' session files:
 '   - <game>\d3d11.dll: absent before a session (another mod's d3d11.dll is refused), the package's proxy during it;
-'   - Documents\My Games\F1 2020\hardwaresettings\hardware_settings_config.xml: the session's display attributes.
+'   - Documents\My Games\F1 2020\hardwaresettings\hardware_settings_config.xml: the session's display attributes;
+'   - <game>\actionmaps\<device>.xml: the device presets with the launcher's driving controls (SessionPresets.vb).
 Public Class GraphicsChange
     Public Property Element As String = ""
     Public Property Attribute As String = ""
@@ -33,6 +34,15 @@ Public Class SessionJournal
     Public Property GraphicsChanges As New List(Of GraphicsChange)
     ' Lab sessions only: the benchmark file the session created in the game's benchmark folder (absent before).
     Public Property LabFileHash As String = ""
+    ' The device presets the session rewrote with the launcher's driving controls (journals before them have none).
+    Public Property Presets As New List(Of PresetChange)
+End Class
+
+Public Class PresetChange
+    ' The file name in <game>\actionmaps.
+    Public Property Name As String = ""
+    Public Property OriginalHash As String = ""
+    Public Property AppliedHash As String = ""
 End Class
 
 ' Recovery restored what it could; these files changed outside F12020VR and were left as they are.
@@ -227,7 +237,7 @@ Public Class SessionFiles
         Return result
     End Function
 
-    Private Shared Function Change(element As String, attribute As String, value As String) As GraphicsChange
+    Public Shared Function Change(element As String, attribute As String, value As String) As GraphicsChange
         Return New GraphicsChange With {.Element = element, .Attribute = attribute, .Applied = value}
     End Function
 
@@ -244,10 +254,16 @@ Public Class SessionFiles
     ' Writes the journal and the original settings before changing anything; installProxy (the file worker) then
     ' copies the proxy. Each step is checked so that a failure leaves only what recovery can put back.
     Public Sub Prepare(proxyHash As String, proxyHashes As IEnumerable(Of String), changes As IReadOnlyList(Of GraphicsChange), installProxy As Action,
-                       Optional labFile As Byte() = Nothing, Optional proxyName As String = Dx12Proxy)
+                       Optional labFile As Byte() = Nothing, Optional proxyName As String = Dx12Proxy, Optional presets As SessionPresets = Nothing)
         context.RequireClosed()
         If Pending Then Throw New IOException("Files from an earlier session have not been restored yet. Choose Restore original files first.")
         RequireProxySlot(proxyHashes, proxyName)
+        Dim presetFiles = If(presets Is Nothing, New List(Of SessionPresets.PresetFile)(), presets.Files)
+        For Each item In presetFiles
+            Dim target = PresetPath(item.Name)
+            SafeFiles.NoLinks(target)
+            If Not File.Exists(target) OrElse SafeFiles.Hash(target) <> SafeFiles.HashBytes(item.Original) Then Throw New IOException("F1 2020's " & item.Name & " changed while the session was being prepared. No files were changed.")
+        Next
         If labFile IsNot Nothing Then
             SafeFiles.NoLinks(LabFilePath)
             If File.Exists(LabFilePath) Then Throw New IOException("A lab benchmark file is already in the game folder (" & LabFilePath & "). Remove it first. No files were changed.")
@@ -264,6 +280,9 @@ Public Class SessionFiles
         End Try
         Dim journal As New SessionJournal With {.GameRoot = context.GameRoot, .ProxyHash = proxyHash, .ProxyName = proxyName, .GraphicsReadOnly = SafeFiles.IsReadOnly(context.GraphicsPath), .GraphicsOriginalHash = SafeFiles.HashBytes(original),
                                                 .LabFileHash = If(labFile Is Nothing, "", SafeFiles.HashBytes(labFile))}
+        For Each item In presetFiles
+            journal.Presets.Add(New PresetChange With {.Name = item.Name, .OriginalHash = SafeFiles.HashBytes(item.Original), .AppliedHash = SafeFiles.HashBytes(item.Applied)})
+        Next
         For Each item In changes
             Dim node = GraphicsXml.Find(document, item.Element)
             If node Is Nothing AndAlso item.Keep Then Continue For ' Nothing to restore.
@@ -277,17 +296,38 @@ Public Class SessionFiles
         SafeFiles.NoLinks(Folder)
         Directory.CreateDirectory(Folder)
         SafeFiles.WriteAtomic(graphicsBackup, original)
+        For Each item In presetFiles
+            SafeFiles.WriteAtomic(PresetBackup(item.Name), item.Original)
+        Next
         SafeFiles.SaveJson(JournalPath, journal)
         ' From here on, recovery owns both files.
         If SafeFiles.Hash(context.GraphicsPath) <> journal.GraphicsOriginalHash Then Throw New IOException("F1 2020's graphics settings changed while the session was being prepared.")
         SafeFiles.WriteAtomic(context.GraphicsPath, modified)
         If labFile IsNot Nothing Then SafeFiles.WriteAtomic(LabFilePath, labFile)
+        For Each item In presetFiles
+            Try
+                SafeFiles.WriteAtomic(PresetPath(item.Name), item.Applied)
+            Catch ex As UnauthorizedAccessException
+                Throw New IOException("F12020VR can't write F1 2020's actionmaps folder (" & Path.GetDirectoryName(PresetPath(item.Name)) & "), so the driving controls can't be applied. Turn them off under Controls > Driving, or give your user write access to the F1 2020 folder.", ex)
+            End Try
+        Next
         ' An empty proxyHash: a lab session without the proxy (the stock DX12 executable never loads it).
         If proxyHash = "" Then Return
         installProxy()
         Dim placed = ProxyPathFor(proxyName)
         If Not File.Exists(placed) OrElse SafeFiles.Hash(placed) <> proxyHash Then Throw New IOException("The VR proxy could not be placed in the F1 2020 folder.")
     End Sub
+
+    ' A device preset in the game's actionmaps folder, by its file name only.
+    Public Function PresetPath(name As String) As String
+        If String.IsNullOrEmpty(name) OrElse Not System.Text.RegularExpressions.Regex.IsMatch(name, "\A[A-Za-z0-9_\-.]{1,96}\.xml\z") Then Throw New IOException("The recovery journal names an unexpected preset file.")
+        Return Path.Combine(context.GameRoot, "actionmaps", name)
+    End Function
+
+    Private Function PresetBackup(name As String) As String
+        PresetPath(name)
+        Return Path.Combine(Folder, "preset-" & name)
+    End Function
 
     ' Puts back every file the journal names. removeProxy (the file worker) deletes the proxy, which is checked
     ' against the journal first. A file changed outside F12020VR is left as it is, and the journal is kept.
@@ -297,7 +337,8 @@ Public Class SessionFiles
         If Not Pending Then Return
         Dim journal = SafeFiles.ReadJson(Of SessionJournal)(JournalPath)
         Dim id As Guid
-        If journal.Schema <> 1 OrElse Not Guid.TryParseExact(journal.Id, "N", id) OrElse journal.GraphicsChanges Is Nothing OrElse journal.GraphicsChanges.Any(Function(c) c Is Nothing) Then
+        If journal.Schema <> 1 OrElse Not Guid.TryParseExact(journal.Id, "N", id) OrElse journal.GraphicsChanges Is Nothing OrElse journal.GraphicsChanges.Any(Function(c) c Is Nothing) OrElse
+           journal.Presets Is Nothing OrElse journal.Presets.Any(Function(p) p Is Nothing) Then
             Throw New IOException("The recovery journal is damaged; it and the backups were kept in " & Folder & ".")
         End If
         If Not String.Equals(journal.GameRoot, context.GameRoot, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("The recovery journal belongs to another game folder (" & journal.GameRoot & "). It was kept.")
@@ -314,6 +355,16 @@ Public Class SessionFiles
                 If SafeFiles.Hash(LabFilePath) = journal.LabFileHash Then File.Delete(LabFilePath) Else conflicts.Add(LabFilePath)
             End If
         End If
+        ' The device presets: a file that still holds the session's version gets its original back.
+        For Each item In journal.Presets
+            Dim target = PresetPath(item.Name), backup = PresetBackup(item.Name)
+            SafeFiles.NoLinks(target) : SafeFiles.NoLinks(backup)
+            Dim current = If(File.Exists(target), SafeFiles.Hash(target), "")
+            If current = item.OriginalHash Then Continue For
+            If current <> "" AndAlso current <> item.AppliedHash Then conflicts.Add(target) : Continue For
+            If Not File.Exists(backup) OrElse SafeFiles.Hash(backup) <> item.OriginalHash Then Throw New IOException("The backup of F1 2020's " & item.Name & " is missing or changed (" & backup & "). The journal was kept.")
+            SafeFiles.WriteAtomic(target, File.ReadAllBytes(backup))
+        Next
         If journal.GraphicsOriginalHash <> "" Then
             SafeFiles.NoLinks(graphicsBackup) : SafeFiles.NoLinks(context.GraphicsPath)
             If Not File.Exists(graphicsBackup) OrElse SafeFiles.Hash(graphicsBackup) <> journal.GraphicsOriginalHash Then Throw New IOException("The backup of F1 2020's graphics settings is missing or changed (" & graphicsBackup & "). The journal was kept.")
@@ -352,6 +403,10 @@ Public Class SessionFiles
         ' Restored: the journal and its backup stay as a record of the session (the last few only).
         File.Move(JournalPath, Path.Combine(Folder, journal.Id & "-restored.json"))
         If File.Exists(graphicsBackup) Then File.Move(graphicsBackup, Path.Combine(Folder, journal.Id & "-hardware_settings_config.original.xml"))
+        For Each item In journal.Presets
+            Dim backup = PresetBackup(item.Name)
+            If File.Exists(backup) Then File.Move(backup, Path.Combine(Folder, journal.Id & "-preset-" & item.Name), True)
+        Next
         Prune()
     End Sub
 

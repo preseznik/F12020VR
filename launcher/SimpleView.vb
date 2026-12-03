@@ -81,7 +81,7 @@ Partial Public Class MainForm
         performance.Controls.Add(Info("QuickPerformanceNote", "The VR presets are F12020VR's, from VR Ultra to VR Potato. Recommend for this PC tunes them from your last 3D session's frame rate. Each quality option, the field of view and anti-aliasing are under Advanced > Graphics."))
         Dim comfort = Section(columns.Second, "Controls & comfort")
         For Each item In {("SimpleVrControls", "Recenter and Toggle VR keys…", "Controls", "VR"), ("SimpleSeat", "Seat position…", "Controls", "Seat"),
-                          ("SimpleDriving", "Live input and force feedback…", "Controls", "Driving"), ("SimpleHud", "HUD placement…", "Graphics", "")}
+                          ("SimpleDriving", "Driving controls…", "Controls", "Driving"), ("SimpleHud", "HUD placement…", "Graphics", "")}
             Dim shortcut As New Button With {.Name = item.Item1, .Text = item.Item2, .AutoSize = True, .Margin = New Padding(0, 0, 0, 6)}
             Dim pageTitle = item.Item3, subTitle = item.Item4
             AddHandler shortcut.Click, Sub() ShowAdvancedTab(pageTitle, subTitle)

@@ -7,10 +7,12 @@ Imports System.Windows.Forms
 '   the Toggle VR key (LauncherSettings.ToggleVrKey). From DIRT3VR's "VR and seat controls".
 ' - Seat and HUD menu: its fixed keys and Xbox buttons beside a wheel button for each action (wheel.txt,
 '   SeatMenuWheel.vb), GRIDAUTOSPORTVR's panel controls table.
+' - Driving controls: bindings, calibration and each wheel's force feedback (DrivingControlsForm.vb, from DIRT3VR),
+'   which sessions write into F1 2020's own device presets (SessionPresets.vb, docs/research/driving-controls.md), so
+'   players needn't use F1 2020's Controls menu. The window saves them itself (driving-controls.json).
 ' - Controllers: the Live input and force feedback window (DrivingInputMonitor.vb) with F1 2020's own presets.
-' F1 2020 binds, calibrates and drives force feedback for every device itself (its Controls menu, saved in the player's
-' profile), so the other mods' driving bindings, wheel rotation and force feedback shaping are not carried.
-' Everything here is kept with Save settings or Launch VR, like the rest of the launcher.
+' The other mods' wheel rotation and force feedback shaping are not carried: F1 2020 drives force feedback itself.
+' Everything else here is kept with Save settings or Launch VR, like the rest of the launcher.
 Public NotInheritable Class ControlsTab
     Private ReadOnly owner As Form
     Private ReadOnly context As InstallContext
@@ -26,6 +28,8 @@ Public NotInheritable Class ControlsTab
     Private ReadOnly wheelButtons(SeatMenuWheel.Names.Length - 1) As Button
     Private ReadOnly wheelClear(SeatMenuWheel.Names.Length - 1) As Button
     Private ReadOnly liveInput As New Button With {.Name = "LiveInput", .Text = "Live input and force feedback…", .AutoSize = True}
+    Private ReadOnly drivingButton As New Button With {.Name = "DrivingControls", .Text = "Driving controls…", .AutoSize = True}
+    Private ReadOnly drivingSummary As New Label With {.Name = "DrivingControlsSummary", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False}
     Private ReadOnly names As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
     Private recenterKey, recenterModifiers, toggleKey, toggleModifiers As Integer
     Private recenterDevice As RecenterDeviceBinding
@@ -124,18 +128,33 @@ Public NotInheritable Class ControlsTab
         UpdateWheelLabels()
     End Sub
 
-    ' Controllers: the live input window; driving bindings stay F1 2020's own.
+    ' Driving controls (the launcher's bindings and force feedback for sessions) and Controllers (the live input window).
     Public Sub BuildControllers(body As Control)
+        Dim driving = LauncherLayout.Section(body, "Driving controls")
+        LauncherLayout.Field(driving, "Bindings", Row("DrivingControlsRow", drivingButton))
+        driving.Controls.Add(drivingSummary)
+        driving.Controls.Add(Note("DrivingControlsNote", "Bind keys, controller, wheel, pedal and shifter inputs, calibrate them and set each wheel's force feedback here instead of in F1 2020's menus. Sessions write them into F1 2020's own preset for each device and put the preset back after; actions you don't bind keep F1 2020's. Practice and Race starts always use them, Normal launches when you choose. The window saves them itself."))
+        AddHandler drivingButton.Click, Sub()
+                                            Using dialog As New DrivingControlsForm(context)
+                                                dialog.ShowDialog(owner)
+                                            End Using
+                                            UpdateDrivingSummary()
+                                        End Sub
+        UpdateDrivingSummary()
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
         section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
-        section.Controls.Add(Note("DrivingControlsNote", "Driving bindings, calibration and force feedback strength are F1 2020's own: set them in the game's Controls settings (Game Options → Settings), which show on the flat screen in the headset. F1 2020 keeps them in your save, with its own presets for many wheels and pedals; F12020VR doesn't change them."))
         AddHandler liveInput.Click, Sub()
                                         Using monitor As New DrivingInputMonitor(DrivingInput.LibraryPath(context), ControllerPresets.Load(context))
                                             monitor.ShowDialog(owner)
                                             Remember(monitor.Seen)
                                         End Using
                                     End Sub
+    End Sub
+
+    Private Sub UpdateDrivingSummary()
+        Dim saved = DrivingControls.TryLoad(context)
+        drivingSummary.Text = If(saved Is Nothing, "The saved driving controls could not be read; sessions use F1 2020's presets.", saved.Describe())
     End Sub
 
     ' Device names for the wheel button labels.

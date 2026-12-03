@@ -59,6 +59,13 @@ Partial Public Class MainForm
     Private presetSection As VerticalStack
     ' Programmatic changes (the in-game menu's saved seat and HUD) that are not the player's unsaved edits.
     Private quietChanges As Boolean
+    ' Graphics > Desktop (DesktopGraphics.vb).
+    Private ReadOnly desktopMode As New ComboBox With {.Name = "DesktopDisplayMode", .DropDownStyle = ComboBoxStyle.DropDownList}
+    Private ReadOnly desktopResolution As New ComboBox With {.Name = "DesktopResolution", .DropDownStyle = ComboBoxStyle.DropDownList}
+    Private ReadOnly desktopVSync As New ComboBox With {.Name = "DesktopVSync", .DropDownStyle = ComboBoxStyle.DropDownList}
+    Private ReadOnly desktopAntiAliasing As New ComboBox With {.Name = "DesktopAntiAliasing", .DropDownStyle = ComboBoxStyle.DropDownList}
+    Private ReadOnly desktopResolutions As New List(Of String)
+    Private desktopQuality As QualityChoices
     ' Launcher > Session's launch mode (DirectStart.vb).
     Private ReadOnly directStart As New DirectStartPicker()
     ' The settings as last saved (JSON), for "Replace the unsaved changes?" before a profile or the defaults.
@@ -117,8 +124,8 @@ Partial Public Class MainForm
         Dim launcherPage = AddColumnsPage(tabs, "Launcher")
         BuildSession(launcherPage.First) : BuildBeforeLaunch(launcherPage.Second)
         Dim graphics = AddColumnsPage(tabs, "Graphics")
-        BuildGraphicsPreset(graphics.First) : BuildVrRendering(graphics.First)
-        BuildHud(graphics.Second) : BuildVrScreen(graphics.Second) : BuildQuality(graphics.Second)
+        BuildGraphicsPreset(graphics.First) : BuildVrRendering(graphics.First) : BuildDesktop(graphics.First)
+        BuildHud(graphics.Second) : BuildVrScreen(graphics.Second) : BuildQuality(graphics.Second) : BuildDesktopQuality(graphics.Second)
         Dim controlsTabs = AddSubTabs(tabs, "Controls")
         controlsTab = New ControlsTab(Me, context, settings, Sub(text) notice.Text = text, tips)
         controlsTab.BuildRecenter(AddTabPage(controlsTabs, "VR"))
@@ -144,7 +151,7 @@ Partial Public Class MainForm
 
         AddHandler desktop.Click, Sub() Run(Sub()
                                                 ReadSettings()
-                                                If VrSession.DesktopNeedsSession(settings) Then
+                                                If VrSession.DesktopNeedsSession(settings, DrivingControls.TryLoad(context)) Then
                                                     LaunchDesktopSession()
                                                 Else
                                                     Using game = Session.LaunchDesktop(context, settings)
@@ -352,6 +359,61 @@ Partial Public Class MainForm
                                           vrQuality.Values = qualityBefore : qualityBefore = Nothing : qualityUndo.Enabled = False
                                           notice.Text = "The VR quality options are back to how they were before the preset."
                                       End Sub
+    End Sub
+
+    ' Graphics > Desktop: a normal Launch's display and anti-aliasing (DesktopGraphics.vb).
+    Private Sub BuildDesktop(body As Control)
+        Dim section = LauncherLayout.Section(body, "Desktop")
+        For Each item In DesktopGraphics.DisplayModes
+            desktopMode.Items.Add(item.Label)
+        Next
+        desktopResolutions.Add("game") : desktopResolution.Items.Add("Game setting")
+        Dim screen = System.Windows.Forms.Screen.PrimaryScreen.Bounds.Size
+        Dim sizes = DesktopGraphics.Resolutions.Where(Function(r) r.Width <= screen.Width AndAlso r.Height <= screen.Height).ToList()
+        If Not sizes.Contains((screen.Width, screen.Height)) Then sizes.Add((screen.Width, screen.Height))
+        For Each item In sizes.OrderBy(Function(r) r.Width * r.Height)
+            desktopResolutions.Add(item.Width & "x" & item.Height)
+            desktopResolution.Items.Add(item.Width & " × " & item.Height & If(item.Width = screen.Width AndAlso item.Height = screen.Height, " (this monitor)", ""))
+        Next
+        For Each item In DesktopGraphics.VSyncModes
+            desktopVSync.Items.Add(item.Label)
+        Next
+        For Each item In DesktopGraphics.AntiAliasingModes
+            desktopAntiAliasing.Items.Add(item.Label)
+        Next
+        For Each box In {desktopMode, desktopResolution, desktopVSync, desktopAntiAliasing}
+            LauncherLayout.StyleChoice(box, Me)
+        Next
+        LauncherLayout.Field(section, "Display mode", desktopMode)
+        LauncherLayout.Field(section, "Resolution", desktopResolution)
+        LauncherLayout.Field(section, "VSync", desktopVSync)
+        LauncherLayout.Field(section, "Anti-aliasing", desktopAntiAliasing)
+        ShowDesktop(settings)
+        section.Controls.Add(Info("DesktopNote", "For Launch on the monitor: F1 2020 starts with these instead of its own graphics settings, which come back when the game closes. Game setting keeps what you set in the game. VR sessions use the VR settings above."))
+    End Sub
+
+    ' Graphics > Desktop quality: F1 2020's own options for a normal Launch (the same catalog as VR quality).
+    Private Sub BuildDesktopQuality(body As Control)
+        Dim section = LauncherLayout.Section(body, "Desktop quality")
+        section.Controls.Add(Info("DesktopQualityNote", "F1 2020's own graphics options for Launch on the monitor. Game setting keeps what you set in the game, shown beside it; your settings come back when the game closes."))
+        desktopQuality = New QualityChoices(section, Me, "DesktopQuality")
+        ' The presets are F12020VR's VR presets; for the monitor each option is chosen on its own.
+        Dim presetRow = section.Controls.OfType(Of SettingRow)().First()
+        section.Controls.Remove(presetRow)
+        desktopQuality.Values = settings.DesktopGraphicsQuality
+        desktopQuality.ShowGame(GraphicsCatalog.Current.ReadGame(context))
+    End Sub
+
+    Private Sub ShowDesktop(value As LauncherSettings)
+        desktopMode.SelectedIndex = Math.Max(0, Array.FindIndex(DesktopGraphics.DisplayModes, Function(m) m.Id = value.DesktopDisplayMode))
+        Dim resolution = desktopResolutions.IndexOf(value.DesktopResolution)
+        If resolution < 0 AndAlso value.DesktopResolution <> "game" Then
+            desktopResolutions.Add(value.DesktopResolution) : desktopResolution.Items.Add(value.DesktopResolution.Replace("x", " × "))
+            resolution = desktopResolutions.Count - 1
+        End If
+        desktopResolution.SelectedIndex = Math.Max(0, resolution)
+        desktopVSync.SelectedIndex = Math.Max(0, Array.FindIndex(DesktopGraphics.VSyncModes, Function(m) m.Id = value.DesktopVSync))
+        desktopAntiAliasing.SelectedIndex = Math.Max(0, Array.FindIndex(DesktopGraphics.AntiAliasingModes, Function(m) m.Id = value.DesktopAntiAliasing))
     End Sub
 
     Private Sub UpdateLastSession()
@@ -606,6 +668,8 @@ Partial Public Class MainForm
         diagnostics.Checked = value.DiagnosticLogging
         modernInterface.Checked = value.ModernInterface
         directStart.Show(value)
+        ShowDesktop(value)
+        desktopQuality.Values = value.DesktopGraphicsQuality
         controlsTab.Show(value)
     End Sub
 
@@ -649,6 +713,11 @@ Partial Public Class MainForm
         settings.DiagnosticLogging = diagnostics.Checked
         settings.ModernInterface = modernInterface.Checked
         directStart.Read(settings)
+        settings.DesktopDisplayMode = DesktopGraphics.DisplayModes(Math.Max(0, desktopMode.SelectedIndex)).Id
+        settings.DesktopResolution = desktopResolutions(Math.Max(0, desktopResolution.SelectedIndex))
+        settings.DesktopVSync = DesktopGraphics.VSyncModes(Math.Max(0, desktopVSync.SelectedIndex)).Id
+        settings.DesktopAntiAliasing = DesktopGraphics.AntiAliasingModes(Math.Max(0, desktopAntiAliasing.SelectedIndex)).Id
+        settings.DesktopGraphicsQuality = desktopQuality.Values
         controlsTab.Read(settings)
         settings.Validate()
     End Sub

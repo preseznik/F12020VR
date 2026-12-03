@@ -53,7 +53,9 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `--benchmark cockpit|chase|chase_far|nose|pod|replay|cycle --track melbourne` (a journaled
   benchmark file: straight into a race, AI-driven; the launcher writes the game's own camera names, docs/research/benchmark.md;
   also `--weather light_rain --driver lewis_hamilton --grid 1 --cars 3 --laps 2 --once`), `--launch-mode normal|practice|race`
-  (Launcher > Session's direct start for this session only, the player driving: docs/research/direct-start.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
+  (Launcher > Session's direct start for this session only, the player driving: docs/research/direct-start.md),
+  `--driving-controls <json>` (an absolute path: a driving-controls.json used instead of the saved Controls > Driving for
+  this session; docs/research/driving-controls.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
   can't capture D3D12 images), `--lab-recenter-at <s>` (a recenter request as a bound controller or wheel button makes,
   that long after the start; `session.txt` records whether the renderer took it), `--runtime-manifest <json>` (xr-sim x64:
@@ -62,7 +64,10 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `--research-env F12020VR_RESEARCH_ONE_FRAME_STEREO=1` (both eyes from one game frame, lab only: needs
   `--graphics async_compute|enabled|false`, slower than alternate-eye, docs/research/one-frame-stereo.md),
   `--research-env F12020VR_RESEARCH_MENU_KEYS=4:TAB,5:UP,7:H,10:ENTER` (the in-game seat and HUD menu driven by key
-  taps at seconds of 3D; its saves stay in the session's log folder, never the player's settings). Outcome
+  taps at seconds of 3D; its saves stay in the session's log folder, never the player's settings),
+  `--research-env F12020VR_RESEARCH_GAME_KEYS=15:Q/60` (keys for the game itself through Raw Input, at seconds since the
+  first frame; `/s` holds a key that long, e.g. throttle for a driving test with `F12020VR_RESEARCH_CAMERA_SHAKE=1`
+  recording the car's position: docs/research/driving-controls.md). Outcome
   in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
   headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with
   `GRIDAUTOSPORTVR/.deps/xr-sim/tools/xrsim-shot.ps1 -Dir <that folder>` while the session runs.

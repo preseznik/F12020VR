@@ -349,6 +349,13 @@ Public Class LauncherSettings
     ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb), field -> choice id; an absent option
     ' keeps the game's own setting.
     Public Property VrGraphicsQuality As New Dictionary(Of String, String)
+    ' Graphics > Desktop (DesktopGraphics.vb): a normal Launch's display, anti-aliasing and quality; "game" (or an absent
+    ' quality option) keeps the game's own setting.
+    Public Property DesktopDisplayMode As String = "game"
+    Public Property DesktopResolution As String = "game"
+    Public Property DesktopVSync As String = "game"
+    Public Property DesktopAntiAliasing As String = "game"
+    Public Property DesktopGraphicsQuality As New Dictionary(Of String, String)
     ' VR sessions skip the intro logos and the transition videos (src/video_playback.h); the menus' own videos stay.
     Public Property SkipIntroVideos As Boolean = True
     ' VR field of view and helmet view, as in DIRT3VR (#16a86c75, #47d16d40).
@@ -402,6 +409,7 @@ Public Class LauncherSettings
         If toggleKey <> "" Then Throw New IOException(toggleKey)
         If ToggleVrKey = 0 Then ToggleVrModifiers = 0
         DirectStart.Validate(Me)
+        DesktopGraphics.Validate(Me)
         VrGraphicsQuality = GraphicsCatalog.Current.Normalize(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         If VrFieldOfView < MinimumFieldOfView(VrHelmetView) OrElse VrFieldOfView > 100 Then
             Throw New IOException(If(VrHelmetView, "Choose a VR field of view from " & MinimumHelmetFieldOfView & "% to 100% for Helmet view.",

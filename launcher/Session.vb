@@ -165,6 +165,8 @@ Public Class VrSessionOptions
     Public Property BenchmarkDriver As String = "sebastian_vettel"
     Public Property BenchmarkGridSlot As Integer = 10
     Public Property BenchmarkRepeat As Boolean = True
+    ' Lab runs: a driving controls file (driving-controls.json's format) for this session instead of the saved one.
+    Public Property DrivingControlsFile As String = ""
 
     ' The benchmark file for these options, or Nothing without one.
     Public Function BenchmarkFile() As Byte()
@@ -328,9 +330,10 @@ Public Class VrSession
                                                                                             " laps=" & settings.DirectLaps & " cars=" & DirectStart.Grid(settings).Cars & " grid=" & DirectStart.Grid(settings).Slot & " camera=" & settings.DirectCamera & If(settings.DirectRepeat, " repeat", " once"), "")})
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
+            Dim presets = DrivingPresets(benchmark IsNot Nothing, logFolder)
             files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections,
                                                                                                       settings.VrGraphicsQuality, quality, settings.VrAntiAliasing).Concat(options.GraphicsChanges)),
-                          Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName)
+                          Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName, presets)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
             ' The game keeps running without focus: the headset software, alt+tab or a lab run in the background.
@@ -418,8 +421,32 @@ Public Class VrSession
     ' The stock DX12 executable, windowed, optionally straight into the lab benchmark; the same journal and restore.
     ' Whether a normal Launch has game changes to apply, so it runs as a session (proxy placed, files restored after).
     ' Without any, Launch starts the game as before and changes nothing.
-    Public Shared Function DesktopNeedsSession(settings As LauncherSettings) As Boolean
-        Return settings.SkipIntroVideos OrElse settings.LaunchMode <> "normal"
+    Public Shared Function DesktopNeedsSession(settings As LauncherSettings, Optional driving As DrivingControls = Nothing) As Boolean
+        Return settings.SkipIntroVideos OrElse settings.LaunchMode <> "normal" OrElse DesktopGraphics.Changed(settings) OrElse
+               (driving IsNot Nothing AndAlso driving.Applies AndAlso driving.NormalLaunch)
+    End Function
+
+    ' Controls > Driving for this session (SessionPresets.vb): in Practice and Race starts, and in Normal launches when
+    ' chosen. A driving controls file that can't be read leaves F1 2020's presets as they are, as session.txt says.
+    Private Function DrivingPresets(directStart As Boolean, logFolder As String) As SessionPresets
+        Dim line As String
+        Dim result = SessionPresets.Empty()
+        Try
+            Dim controls = If(options.DrivingControlsFile <> "", DrivingControls.LoadFile(options.DrivingControlsFile), DrivingControls.Load(context))
+            If Not controls.Applies Then
+                line = "none"
+            ElseIf Not directStart AndAlso Not controls.NormalLaunch Then
+                line = "off in Normal launches"
+            Else
+                result = SessionPresets.Build(controls, ControllerPresets.Folder(context))
+                line = result.Describe()
+            End If
+        Catch ex As IOException
+            line = "not applied: " & ex.Message
+            result = SessionPresets.Empty()
+        End Try
+        File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"driving_controls=" & line.Replace(Environment.NewLine, " ")})
+        Return result
     End Function
 
     ' Normal Launch (ProJict 8f2c8569): DIRT3VR's desktop startup session. The DX12 proxy goes in for F12020VR's game
@@ -440,8 +467,11 @@ Public Class VrSession
         Dim benchmark = If(options.BenchmarkFile(), DirectStart.File(settings))
         Dim resultsBefore = DirectStart.ResultFiles(context)
         Dim startedUtc = DateTime.UtcNow
-        files.Prepare(proxyHash, Package.ProxyHashes(context), New List(Of GraphicsChange)(), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
-                      benchmark, Package.ProxyName(payload))
+        ' Graphics > Desktop's choices for this session (journaled; the player's own come back when the game closes).
+        File.AppendAllLines(Path.Combine(status.LogFolder, "session.txt"), {"desktop_graphics=" & DesktopGraphics.Describe(settings)})
+        Dim presets = DrivingPresets(benchmark IsNot Nothing, status.LogFolder)
+        files.Prepare(proxyHash, Package.ProxyHashes(context), DesktopGraphics.Changes(settings), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
+                      benchmark, Package.ProxyName(payload), presets)
         Dim start = Session.DesktopStartInfo(context)
         start.Environment.Remove("F12020VR_ACTIVE")
         If settings.SkipIntroVideos Then start.Environment("F12020VR_SKIP_MOVIES") = "1" Else start.Environment.Remove("F12020VR_SKIP_MOVIES")

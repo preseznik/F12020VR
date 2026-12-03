@@ -38,6 +38,11 @@ Public Class ProfileValues
     Public Property DirectGridSlot As Integer = 10
     Public Property DirectCamera As String = "cockpit"
     Public Property DirectRepeat As Boolean
+    Public Property DesktopDisplayMode As String = "game"
+    Public Property DesktopResolution As String = "game"
+    Public Property DesktopVSync As String = "game"
+    Public Property DesktopAntiAliasing As String = "game"
+    Public Property DesktopGraphicsQuality As New Dictionary(Of String, String)
 
     Public Shared Function Capture(value As LauncherSettings) As ProfileValues
         value.Validate()
@@ -52,7 +57,9 @@ Public Class ProfileValues
             .ToggleVrKey = value.ToggleVrKey, .ToggleVrModifiers = value.ToggleVrModifiers,
             .LaunchMode = value.LaunchMode, .DirectTrack = value.DirectTrack, .DirectWeather = value.DirectWeather, .DirectDriver = value.DirectDriver,
             .DirectLaps = value.DirectLaps, .DirectOpponents = value.DirectOpponents, .DirectGridSlot = value.DirectGridSlot, .DirectCamera = value.DirectCamera,
-            .DirectRepeat = value.DirectRepeat}
+            .DirectRepeat = value.DirectRepeat,
+            .DesktopDisplayMode = value.DesktopDisplayMode, .DesktopResolution = value.DesktopResolution, .DesktopVSync = value.DesktopVSync,
+            .DesktopAntiAliasing = value.DesktopAntiAliasing, .DesktopGraphicsQuality = New Dictionary(Of String, String)(value.DesktopGraphicsQuality)}
     End Function
 
     ' This installation's settings with the profile's choices over them; everything else stays as it is here.
@@ -69,6 +76,9 @@ Public Class ProfileValues
         result.LaunchMode = If(LaunchMode, "normal") : result.DirectTrack = If(DirectTrack, "melbourne") : result.DirectWeather = If(DirectWeather, "clear")
         result.DirectDriver = If(DirectDriver, "sebastian_vettel") : result.DirectLaps = DirectLaps : result.DirectOpponents = DirectOpponents
         result.DirectGridSlot = DirectGridSlot : result.DirectCamera = If(DirectCamera, "cockpit") : result.DirectRepeat = DirectRepeat
+        result.DesktopDisplayMode = If(DesktopDisplayMode, "game") : result.DesktopResolution = If(DesktopResolution, "game") : result.DesktopVSync = If(DesktopVSync, "game")
+        result.DesktopAntiAliasing = If(DesktopAntiAliasing, "game")
+        result.DesktopGraphicsQuality = New Dictionary(Of String, String)(If(DesktopGraphicsQuality, New Dictionary(Of String, String)))
         result.Validate()
         Return result
     End Function

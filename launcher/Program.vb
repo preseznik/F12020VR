@@ -13,8 +13,8 @@ Imports System.Windows.Forms
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
-' element|attribute|value, --steady-camera on|off and --lab-recenter-at <seconds> (a recenter request as a bound
-' controller button would make).
+' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
+' controller button would make) and --driving-controls <json> (Controls > Driving's file for this session).
 ' The saved settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
@@ -194,6 +194,8 @@ Public Module Program
                 End If
             Next
         End If
+        result.DrivingControlsFile = Argument(arguments, "--driving-controls", "")
+        If result.DrivingControlsFile <> "" AndAlso Not Path.IsPathFullyQualified(result.DrivingControlsFile) Then Throw New ArgumentException("--driving-controls takes an absolute path.")
         result.RuntimeManifest = Argument(arguments, "--runtime-manifest", "")
         If result.RuntimeManifest <> "" AndAlso Not Path.IsPathFullyQualified(result.RuntimeManifest) Then Throw New ArgumentException("--runtime-manifest takes an absolute path.")
         Dim window = Argument(arguments, "--window", "")

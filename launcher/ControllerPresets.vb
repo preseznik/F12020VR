@@ -4,13 +4,16 @@ Imports System.Text.RegularExpressions
 ' <Device name="logitech_g29" typeid="{C24F046D-0000-0000-0000-504944564944}" ...>, where typeid is the DirectInput
 ' product GUID F1 2020 knows the wheel or pedal set by ("{PIDVID-0000-0000-0000-504944564944}"), or xinput_pad,
 ' ps4_pad_for_win, keyboard. driving_input.dll reports the same product GUID (StringFromGUID2 of guidProduct), so the
-' Live input window can say whether F1 2020 has a preset of its own for a connected device. F12020VR never changes
-' these files: F1 2020's own Controls menu binds and calibrates every device (docs/research/controls.md).
+' Live input window can say whether F1 2020 has a preset of its own for a connected device, and Controls > Driving which
+' devices its bindings can reach and the force feedback values a wheel starts with. Only a session changes these files,
+' journaled, with the launcher's driving controls (SessionPresets.vb, docs/research/driving-controls.md).
 Public NotInheritable Class ControllerPresets
     Private Const MaxFiles As Integer = 512
     Private Const MaxFileBytes As Long = 1024 * 1024
     Private Shared ReadOnly DeviceTag As New Regex("<Device\s+name=""(?<name>[^""<>]{1,64})""\s+typeid=""(?<type>[^""<>]{1,64})""", RegexOptions.CultureInvariant)
+    Private Shared ReadOnly FeedbackValue As New Regex("<(?<name>Strength|OnTrack|Rumblestrip|OffTrack|WheelWeight|Underst(?:ea|ee)rEnhance)\s+value=""(?<value>[^""<>]{1,8})""", RegexOptions.CultureInvariant)
     Private ReadOnly byType As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+    Private ReadOnly feedbackByType As New Dictionary(Of String, DrivingFeedback)(StringComparer.OrdinalIgnoreCase)
 
     Public Shared Function Folder(context As InstallContext) As String
         Return Path.Combine(context.GameRoot, "actionmaps")
@@ -38,7 +41,34 @@ Public NotInheritable Class ControllerPresets
         Dim tag = DeviceTag.Match(If(text, ""))
         If Not tag.Success OrElse byType.ContainsKey(tag.Groups("type").Value) Then Return
         byType.Add(tag.Groups("type").Value, fileName)
+        Dim block = Regex.Match(text, "<ForceFeedback>(?<body>.*?)</ForceFeedback>", RegexOptions.CultureInvariant Or RegexOptions.Singleline)
+        If Not block.Success Then Return
+        Dim values As New DrivingFeedback With {.DeviceType = tag.Groups("type").Value, .Device = fileName}
+        For Each item As Match In FeedbackValue.Matches(block.Groups("body").Value)
+            Dim value = item.Groups("value").Value, number As Integer
+            Dim known = Integer.TryParse(value, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, number)
+            Select Case item.Groups("name").Value
+                Case "Strength" : If known Then values.Strength = Math.Min(number, DrivingFeedback.MaximumStrength)
+                Case "OnTrack" : If known Then values.OnTrack = Math.Min(number, DrivingFeedback.MaximumEffect)
+                Case "Rumblestrip" : If known Then values.Rumblestrip = Math.Min(number, DrivingFeedback.MaximumEffect)
+                Case "OffTrack" : If known Then values.OffTrack = Math.Min(number, DrivingFeedback.MaximumEffect)
+                Case "WheelWeight" : If known Then values.WheelWeight = Math.Min(number, DrivingFeedback.MaximumEffect)
+                Case Else : values.UndersteerEnhance = String.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            End Select
+        Next
+        feedbackByType(tag.Groups("type").Value) = values
     End Sub
+
+    ' Whether F1 2020 has a preset for this typeid (keyboard, xinput_pad, a DirectInput product GUID).
+    Public Function Has(type As String) As Boolean
+        Return type IsNot Nothing AndAlso byType.ContainsKey(type)
+    End Function
+
+    ' The force feedback values a wheel's preset starts with, or Nothing (no preset, or one without values).
+    Public Function StockFeedback(type As String) As DrivingFeedback
+        Dim value As DrivingFeedback = Nothing
+        Return If(type IsNot Nothing AndAlso feedbackByType.TryGetValue(type, value), value.Copy(), Nothing)
+    End Function
 
     Public ReadOnly Property Count As Integer
         Get

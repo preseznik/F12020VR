@@ -153,12 +153,13 @@ void LoadPadScript() {
     }
 }
 
-// Research (F12020VR_RESEARCH_GAME_KEYS="20:RETURN,24:DOWN"): keyboard taps for the game itself, at seconds since the
-// first frame, to drive F1 2020's own menus in a background lab session. The game reads the keyboard through Raw Input
+// Research (F12020VR_RESEARCH_GAME_KEYS="20:RETURN,24:DOWN,30:Q/20"): keyboard taps for the game itself, at seconds since
+// the first frame, to drive F1 2020's own menus in a background lab session; "/20" holds the key for 20 s instead (a
+// driving test: docs/research/driving-controls.md). Keys: the names below, any letter or digit. The game reads the keyboard through Raw Input
 // and its controllers through Windows.Gaming.Input (CM.Windows.Gaming.Input.dll), so posted WM_KEYDOWN and XInput reach
 // nothing. Each tap posts a WM_INPUT whose handle is a marker; GetRawInputData, hooked only while a script is set,
 // answers a marker with that key's event and passes every real handle on.
-struct GameKey { double at; USHORT key; int phase; };
+struct GameKey { double at; USHORT key; int phase; double hold; };
 std::vector<GameKey> gameKeys;
 ULONGLONG gameKeysStart{};
 std::once_flag gameKeysOnce;
@@ -199,8 +200,12 @@ void LoadGameKeys() {
         position=end==std::wstring::npos ? all.size() : end+1;
         const auto colon=item.find(L':');
         if(colon==std::wstring::npos) continue;
-        const auto name=item.substr(colon+1);
-        for(const auto& n:names) if(name==n.name) gameKeys.push_back({_wtof(item.substr(0,colon).c_str()),n.key,0});
+        auto name=item.substr(colon+1);
+        double hold=.12;
+        if(const auto slash=name.find(L'/'); slash!=std::wstring::npos) { hold=std::clamp(_wtof(name.substr(slash+1).c_str()),.12,600.0); name=name.substr(0,slash); }
+        const double at=_wtof(item.substr(0,colon).c_str());
+        if(name.size()==1 && ((name[0]>=L'A' && name[0]<=L'Z') || (name[0]>=L'0' && name[0]<=L'9'))) { gameKeys.push_back({at,USHORT(name[0]),0,hold}); continue; }
+        for(const auto& n:names) if(name==n.name) gameKeys.push_back({at,n.key,0,hold});
     }
     if(gameKeys.empty()) return;
     void* target=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetRawInputData"));
@@ -522,7 +527,7 @@ void ResearchGameKeys(HWND window) noexcept {
         const double t=double(GetTickCount64()-gameKeysStart)/1000.0;
         for(auto& key:gameKeys) {
             if(key.phase==0 && t>=key.at) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|key.key)); key.phase=1; gameKeysPosted.fetch_add(1); }
-            else if(key.phase==1 && t>=key.at+.12) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|0x10000|key.key)); key.phase=2; }
+            else if(key.phase==1 && t>=key.at+key.hold) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|0x10000|key.key)); key.phase=2; }
         }
     } catch(...) { }
 }
