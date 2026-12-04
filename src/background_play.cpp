@@ -29,7 +29,10 @@ bool Install(void (*log)(const char*,...)) noexcept {
     try {
         std::call_once(once,[log] {
             auto* image=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-            if(!SitesMatch(image)) { log("Background play refused: focus-loss bytes differ; the game pauses and stops input on focus loss as usual"); return; }
+            if(!SitesMatch(image)) {
+                log("Background play refused: focus-loss bytes differ; the game pauses and stops input and force feedback on focus loss as usual");
+                return;
+            }
             size_t written=0;
             unsigned flushed=1,restored=1;
             for(const auto& site:Sites) {
@@ -44,8 +47,8 @@ bool Install(void (*log)(const char*,...)) noexcept {
                 return;
             }
             installed=true;
-            log("Background play: focus loss no longer pauses, mutes or changes the window (e34977 -> e34aea) or stops input (1820e22); "
-                "focus gain unchanged");
+            log("Background play: focus loss no longer pauses, mutes or changes the window (e34977 -> e34aea), stops input (1820e22) or "
+                "force feedback (19834c4, 19834f4); DirectInput game controllers exclusive and background (13d9747); focus gain unchanged");
         });
     } catch(...) { }
     return installed;
