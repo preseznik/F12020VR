@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <intrin.h>
 
 namespace f12020vr::menuinput {
 namespace {
@@ -164,6 +165,10 @@ std::vector<GameKey> gameKeys;
 ULONGLONG gameKeysStart{};
 std::once_flag gameKeysOnce;
 std::atomic<unsigned> gameKeysPosted{},gameKeysRead{};
+// Which code read the taps' events (return addresses, up to four, with counts): the game's keyboard listener
+// (13dbf80, its read at 13dc02b) only reads events for its own window.
+std::atomic<uintptr_t> gameKeyReaders[4]{};
+std::atomic<unsigned> gameKeyReaderReads[4]{};
 constexpr ULONG_PTR MarkerBase=0x7f12'0000'0000ull;
 using GetRawInputDataFn=UINT (WINAPI*)(HRAWINPUT,UINT,LPVOID,PUINT,UINT);
 GetRawInputDataFn realGetRawInputData{};
@@ -182,6 +187,11 @@ UINT WINAPI HookedGetRawInputData(HRAWINPUT input,UINT command,LPVOID data,PUINT
     if(*size<needed) { *size=needed; SetLastError(ERROR_INSUFFICIENT_BUFFER); return UINT(-1); }
     std::memcpy(data,&event,needed);
     gameKeysRead.fetch_add(1);
+    const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    for(unsigned i=0;i<4;++i) {
+        uintptr_t expected=0;
+        if(gameKeyReaders[i].load()==caller || gameKeyReaders[i].compare_exchange_strong(expected,caller) || expected==caller) { gameKeyReaderReads[i].fetch_add(1); break; }
+    }
     return needed;
 }
 void LoadGameKeys() {
@@ -521,11 +531,59 @@ std::string WheelName(const std::string& device) noexcept {
 }
 void WithholdToggle(UINT key) noexcept { toggleKey.store(key); }
 
+// Research (F12020VR_RESEARCH_FOCUS="15:KILL,31:SET"): posts WM_KILLFOCUS or WM_SETFOCUS to the game's window at
+// seconds since the first frame (the game key script's clock), as Windows sends them when the window loses or gets the
+// keyboard focus: whether F1 2020 takes input after a focus loss (ProJict 96d8a50c, docs/research/direct-start.md).
+struct FocusEvent { double at; UINT message; bool done; };
+std::vector<FocusEvent> focusEvents;
+std::atomic<unsigned> focusPosted{};
+void LoadFocusEvents() {
+    wchar_t text[512]{};
+    const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_FOCUS",text,512);
+    if(!length || length>=512) return;
+    const std::wstring all(text,length);
+    size_t position=0;
+    while(position<all.size()) {
+        const auto end=all.find_first_of(L" ,",position);
+        const auto item=all.substr(position,end==std::wstring::npos ? std::wstring::npos : end-position);
+        position=end==std::wstring::npos ? all.size() : end+1;
+        const auto colon=item.find(L':');
+        if(colon==std::wstring::npos) continue;
+        const auto name=item.substr(colon+1);
+        const UINT message=name==L"KILL" ? WM_KILLFOCUS : name==L"SET" ? WM_SETFOCUS : 0;
+        if(message) focusEvents.push_back({_wtof(item.substr(0,colon).c_str()),message,false});
+    }
+}
+unsigned FocusPosted() noexcept { return focusPosted.load(); }
+// Research: the game's window object (GWLP_USERDATA, NeWindowWin), its focus flag [+293h] and the focus callback
+// setOnFocus (1378520) calls, [+2c0h] (with [+2c8h]), as text for the session log.
+bool ReadWindowObject(uintptr_t object,uint8_t& flag,uintptr_t& callback,uintptr_t& context) noexcept {
+    __try {
+        flag=*reinterpret_cast<const uint8_t*>(object+0x293);
+        callback=*reinterpret_cast<const uintptr_t*>(object+0x2c0);
+        context=*reinterpret_cast<const uintptr_t*>(object+0x2c8);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+std::string FocusState(HWND window) {
+    const auto object=window ? static_cast<uintptr_t>(GetWindowLongPtrW(window,GWLP_USERDATA)) : 0;
+    uint8_t flag{}; uintptr_t callback{},context{};
+    if(!object || !ReadWindowObject(object,flag,callback,context)) return "none";
+    const auto game=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    char text[160]{};
+    sprintf_s(text,"has_focus=%u callback=%llx context=%llx",unsigned(flag),static_cast<unsigned long long>(callback>=game ? callback-game : callback),
+              static_cast<unsigned long long>(context));
+    return text;
+}
+
 void ResearchGameKeys(HWND window) noexcept {
     try {
-        std::call_once(gameKeysOnce,[] { LoadGameKeys(); gameKeysStart=GetTickCount64(); });
-        if(!window || gameKeys.empty()) return;
+        std::call_once(gameKeysOnce,[] { LoadGameKeys(); LoadFocusEvents(); gameKeysStart=GetTickCount64(); });
+        if(!window) return;
         const double t=double(GetTickCount64()-gameKeysStart)/1000.0;
+        for(auto& event:focusEvents)
+            if(!event.done && t>=event.at) { PostMessageW(window,event.message,0,0); event.done=true; focusPosted.fetch_add(1); }
+        if(gameKeys.empty()) return;
         for(auto& key:gameKeys) {
             if(key.phase==0 && t>=key.at) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|key.key)); key.phase=1; gameKeysPosted.fetch_add(1); }
             else if(key.phase==1 && t>=key.at+key.hold) { PostMessageW(window,WM_INPUT,RIM_INPUT,LPARAM(MarkerBase|0x10000|key.key)); key.phase=2; }
@@ -533,6 +591,21 @@ void ResearchGameKeys(HWND window) noexcept {
     } catch(...) { }
 }
 
+std::string GameKeyReaders() {
+    std::string text;
+    const auto game=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    for(unsigned i=0;i<4;++i) {
+        const auto caller=gameKeyReaders[i].load();
+        if(!caller) break;
+        HMODULE module{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(caller),&module);
+        char item[64]{};
+        sprintf_s(item,"%s+%llx:%u ",reinterpret_cast<uintptr_t>(module)==game ? "game" : "other",
+                  static_cast<unsigned long long>(caller-reinterpret_cast<uintptr_t>(module)),gameKeyReaderReads[i].load());
+        text+=item;
+    }
+    return text;
+}
 Devices Seen() noexcept { return {padsSeen.load(),unsigned(wheels.size()),xinputHooked.load(),unsigned(padScript.size()),padTaps.load(),padCalls.load(),unsigned(gameKeys.size()),gameKeysPosted.load(),gameKeysRead.load(),
                                      wgiHooked.load(),wgiReads.load()}; }
 }

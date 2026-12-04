@@ -69,7 +69,7 @@ uint32_t Djb2(const char* text) noexcept {
 }
 
 struct State {
-    float f60,a14,a18,a1c,a20;
+    float f60,f40,f4c,a14,a18,a1c,a20; // f40 the steering target, f4c the speed
     int a24,a2c,a38;
     float slot[14];      // the steering slot's dwords from +10h as floats
     uint32_t slotIndex;  // [slot+28h]
@@ -82,6 +82,7 @@ struct State {
 bool ReadState(uintptr_t car,State& out) noexcept {
     __try {
         out.f60=*reinterpret_cast<const float*>(car+0xf60);
+        out.f40=*reinterpret_cast<const float*>(car+0xf40); out.f4c=*reinterpret_cast<const float*>(car+0xf4c);
         out.a14=*reinterpret_cast<const float*>(car+0x1a14); out.a18=*reinterpret_cast<const float*>(car+0x1a18);
         out.a1c=*reinterpret_cast<const float*>(car+0x1a1c); out.a20=*reinterpret_cast<const float*>(car+0x1a20);
         out.a24=*reinterpret_cast<const int*>(car+0x1a24); out.a2c=*reinterpret_cast<const int*>(car+0x1a2c);
@@ -147,7 +148,7 @@ bool OpenFiles() {
     if(fopen_s(&nodeFile,(root+"\\wheel-nodes.csv").c_str(),"w") || !nodeFile) { fclose(stateFile); stateFile=nullptr; return false; }
     filesFailed=false;
     fputs("ms,car,calls,f60,a14,a18,a1c,a20,a24,a2c,a38,s10,s14,s18,s1c,s20,s24,s28,s2c,s30,s34,s38,s3c,s40,s44,slotIndex,"
-          "m00,m01,m02,m10,m11,m12,m20,m21,m22,m30,m31,m32\n",stateFile);
+          "m00,m01,m02,m10,m11,m12,m20,m21,m22,m30,m31,m32,f40,f4c\n",stateFile);
     fputs("ms,car,node,id,m00,m01,m02,m10,m11,m12,m20,m21,m22,m30,m31,m32\n",nodeFile);
     // The names' ids, once (-1: not interned).
     for(const char* name:Names) fprintf(nodeFile,"#name,%s,%d\n",name,LookupName(name));
@@ -177,7 +178,7 @@ void Trace(uintptr_t car) {
         for(float value:state.slot) fprintf(stateFile,",%.5g",value);
         fprintf(stateFile,",%u",state.slotIndex);
         for(float value:state.steer) fprintf(stateFile,",%.5f",value);
-        fputc('\n',stateFile);
+        fprintf(stateFile,",%.5f,%.3f\n",state.f40,state.f4c);
         if(stateLines%2000==0) fflush(stateFile);
     }
     if(nodeSamples<MaxNodeSamples && ms-lastNodes[index]>=NodeIntervalMs) {

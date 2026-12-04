@@ -50,4 +50,10 @@ void WithholdToggle(UINT key) noexcept;
 // Research: posts the game key script's taps that are due (each frame, with the game's window).
 void ResearchGameKeys(HWND window) noexcept;
 Devices Seen() noexcept;
+// Research: which code read the game key script's events (module+offset:reads), for the session log.
+std::string GameKeyReaders();
+// Research: focus messages posted by F12020VR_RESEARCH_FOCUS so far.
+unsigned FocusPosted() noexcept;
+// Research: the game window object's focus flag and focus callback, for the session log.
+std::string FocusState(HWND window);
 }

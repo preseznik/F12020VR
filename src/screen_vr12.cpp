@@ -759,7 +759,9 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         if(state.window && ++state.padReports%300==0) {
             const auto devices=menuinput::Seen();
             if(devices.padScript) log("XR research pad calls=%u taps=%u of %u gaming_input_reads=%u",devices.padCalls,devices.padTaps,devices.padScript,devices.gamingInputReads);
-            if(devices.gameKeys) log("XR research game keys posted=%u of %u read=%u",devices.gameKeysPosted,devices.gameKeys,devices.gameKeysRead);
+            if(devices.gameKeys) log("XR research game keys posted=%u of %u read=%u window=%p readers=%s focus_posted=%u %s",devices.gameKeysPosted,devices.gameKeys,
+                                    devices.gameKeysRead,static_cast<void*>(state.window),menuinput::GameKeyReaders().c_str(),menuinput::FocusPosted(),
+                                    menuinput::FocusState(state.window).c_str());
         }
         // The recenter key, or the launcher's request for a bound controller or wheel button (Controls tab).
         const bool recenterKey=screen::RecenterPressed(state.settings.recenterKey,state.recenter);

@@ -12,6 +12,8 @@
 #include "steady_camera.h"
 #include "direct_start.h"
 #include "research_wheel.h"
+#include "research_controllers.h"
+#include "research_game_log.h"
 #include "cockpit_wheel.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
@@ -118,6 +120,8 @@ void Initialize() {
         Log("F12020VR native schema=1 renderer=dx12 diagnostics=%u vr=%u supported_host=%u lab_background=%u exe_sha256=%s",
             unsigned(state.enabled),unsigned(state.vr),unsigned(state.supported),unsigned(state.labBackground),hash.c_str());
         if(!state.supported) { Log("Unsupported executable: every instrumentation refused; dxgi exports remain pass-through"); return; }
+        // Research (research_game_log.h, lab only): the game's own log channels, first so none of their messages is missed.
+        if(researchgamelog::Requested()) researchgamelog::Install(Log);
         if(backgroundplay::Requested()) backgroundplay::Install(Log);
         // Skipped intro logos and transition videos (F12020VR_SKIP_MOVIES=1) also for a normal Launch: the desktop
         // session places this proxy without VR (ProJict 8f2c8569).
@@ -136,6 +140,8 @@ void Initialize() {
         if(directstart::Requested()) directstart::Install(Log);
         // Research (research_wheel.h, lab only): the cockpit wheel trace.
         if(researchwheel::Requested()) researchwheel::Install(Log);
+        // Research (research_controllers.h, lab only): who controls each car (ProJict 96d8a50c).
+        if(researchcontrollers::Requested()) researchcontrollers::Install(Log);
         // Controls > Driving > Cockpit steering wheel: Follow (cockpit_wheel.h), VR sessions.
         if(state.vr) if(const int rotation=cockpitwheel::RequestedRotation()) cockpitwheel::Install(rotation,Log);
         // Steady camera in VR (steady_camera.h): the game's own camera movement and shakes off for the session.

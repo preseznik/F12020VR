@@ -70,7 +70,11 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   first frame; `/s` holds a key that long, e.g. throttle for a driving test with `F12020VR_RESEARCH_CAMERA_SHAKE=1`
   recording the car's position: docs/research/driving-controls.md; `LEFT`/`RIGHT` and `COMMA`/`PERIOD` steer in the
   two stock keyboard schemes), `--research-env F12020VR_RESEARCH_WHEEL=1` (wheel-state.csv and wheel-nodes.csv: the
-  cockpit's steering clip and every node's local matrix, docs/research/cockpit-wheel.md). Outcome
+  cockpit's steering clip and every node's local matrix, docs/research/cockpit-wheel.md),
+  `F12020VR_RESEARCH_CONTROLLERS=1` (controllers.csv: every car's controller flags, HUMAN / AI and participant state),
+  `F12020VR_RESEARCH_GAME_LOG=INPUT,ER_INPUT,WINDOW` (game-log.txt: the game's own log channels, e.g. CONTROLLER_SET,
+  AUDIO_STATE, FFB_DEBUG; lab only, it turns them on) or `F12020VR_RESEARCH_FOCUS=15:KILL,31:SET` (WM_KILLFOCUS /
+  WM_SETFOCUS posted to the game's window on the game key clock; docs/research/background-play.md). Outcome
   in `%LOCALAPPDATA%\F12020VR\<id>\session.json`, logs in its `logs\<session>` folder. To see what the
   headset shows, set `XRSIM_DIR` to a fresh folder for the launcher process and capture with
   `GRIDAUTOSPORTVR/.deps/xr-sim/tools/xrsim-shot.ps1 -Dir <that folder>` while the session runs.
