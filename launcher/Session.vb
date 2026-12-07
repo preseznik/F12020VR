@@ -143,6 +143,9 @@ Public Class VrSessionOptions
     ' Lab runs: the session asks the renderer to recenter this long after the game started, as a bound controller or
     ' wheel button would (--lab-recenter-at; launcher/SessionControls.vb).
     Public Property LabRecenterAt As TimeSpan?
+    ' Lab runs: a Toggle VR request as a bound controller or wheel button makes, that long after the game started
+    ' (--lab-toggle-vr-at; launcher/SessionControls.vb).
+    Public Property LabToggleVrAt As TimeSpan?
     ' Lab runs: Stop VR as the launcher's button makes it, that long after the game started (--lab-stop-vr-at; SessionRequests).
     Public Property LabStopVrAt As TimeSpan?
     ' Lab runs: Graphics > Performance switched on for this session only.
@@ -447,8 +450,8 @@ Public Class VrSession
                     start.Environment(pair.Key) = pair.Value
                 Next
             End If
-            ' Controls: the recenter button's request file and watcher (launcher/SessionControls.vb).
-            Dim controls = SessionControls.Plan(context, settings, logFolder, options.LabRecenterAt)
+            ' Controls: the recenter and Toggle VR buttons' request files and watcher (launcher/SessionControls.vb).
+            Dim controls = SessionControls.Plan(context, settings, logFolder, options.LabRecenterAt, options.LabToggleVrAt)
             controls.Configure(start)
             ' Stop VR (SessionRequests): the DX12 renderer takes the request; the DX11 research proxy has no headset session to stop.
             Dim stopVr = If(options.Research, "", Path.Combine(logFolder, SessionRequests.StopVrFileName))

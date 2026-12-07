@@ -14,7 +14,7 @@ Imports System.Windows.Forms
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
 ' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
-' controller button would make), --driving-controls <json> (Controls > Driving's file for this session),
+' controller button would make), --lab-toggle-vr-at <seconds> (the same for Toggle VR), --driving-controls <json> (Controls > Driving's file for this session),
 ' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
 ' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --lab-stop-vr-at
 ' <seconds> (Stop VR as the launcher's button makes it, that long after the game started) and
@@ -188,6 +188,12 @@ Public Module Program
             Dim value As Integer
             If Not Integer.TryParse(recenterAt, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 5 OrElse value > 86400 Then Throw New ArgumentException("--lab-recenter-at takes 5 to 86400 seconds.")
             result.LabRecenterAt = TimeSpan.FromSeconds(value)
+        End If
+        Dim toggleAt = Argument(arguments, "--lab-toggle-vr-at", "")
+        If toggleAt <> "" Then
+            Dim value As Integer
+            If Not Integer.TryParse(toggleAt, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 5 OrElse value > 86400 Then Throw New ArgumentException("--lab-toggle-vr-at takes 5 to 86400 seconds.")
+            result.LabToggleVrAt = TimeSpan.FromSeconds(value)
         End If
         Dim seconds = Argument(arguments, "--stop-after", "")
         If seconds <> "" Then

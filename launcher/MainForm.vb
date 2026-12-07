@@ -195,6 +195,10 @@ Partial Public Class MainForm
         AddHandler about.Click, Sub() ShowAbout()
         AddHandler updateNotice.Click, Sub() ShowAbout()
         AddHandler Shown, Async Sub() Await StartupUpdateCheckAsync()
+        ' Old session logs and installed update downloads go in the background, at most once a day (LogCleanup.vb).
+        AddHandler Shown, Async Sub()
+                              If LogCleanup.AtStartup Then Await LogCleanup.RunAsync(context)
+                          End Sub
         AddHandler runtimeCheck.Click, Async Sub()
                                            runtimeCheck.Enabled = False
                                            Try

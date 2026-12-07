@@ -95,13 +95,17 @@ inline bool RecenterPressed(const RecenterShortcut& key,RecenterPoll& poll) noex
     const bool down=GetAsyncKeyState(static_cast<int>(key.key))<0;
     return poll.Update(key,down,HeldModifiers(),GameInFront());
 }
-// The launcher's request for a recenter by controller or wheel button (recenter_shortcut.h RecenterRequest), for the
-// recenter key's poll only: the file's path comes from F12020VR_RECENTER_REQUEST_FILE the first time. Call it every
-// frame beside RecenterPressed, so a key press in the same frame can't leave the request for a second recenter.
-inline bool RecenterRequested(RecenterPoll& poll) noexcept {
+// The launcher's request for a controller or wheel button's action (recenter_shortcut.h RecenterRequest), taken by that
+// action's key poll: the file's path comes from the environment variable the first time.
+inline bool ButtonRequested(RecenterPoll& poll,const wchar_t* variable) noexcept {
     try {
-        if(!poll.request.Configured()) poll.request.Configure(EnvironmentPath(L"F12020VR_RECENTER_REQUEST_FILE"));
+        if(!poll.request.Configured()) poll.request.Configure(EnvironmentPath(variable));
         return poll.request.Poll(GetTickCount64(),[](const std::wstring& path) { return DeleteFileW(path.c_str())!=FALSE; });
     } catch(...) { return false; }
 }
+// Recenter by button (F12020VR_RECENTER_REQUEST_FILE), for the recenter key's poll only. Call it every frame beside
+// RecenterPressed, so a key press in the same frame can't leave the request for a second recenter.
+inline bool RecenterRequested(RecenterPoll& poll) noexcept { return ButtonRequested(poll,L"F12020VR_RECENTER_REQUEST_FILE"); }
+// Toggle VR by button (F12020VR_TOGGLE_REQUEST_FILE, DIRT3VR's DIRT3VR_TOGGLE_REQUEST_FILE), for the toggle key's poll.
+inline bool ToggleRequested(RecenterPoll& poll) noexcept { return ButtonRequested(poll,L"F12020VR_TOGGLE_REQUEST_FILE"); }
 }

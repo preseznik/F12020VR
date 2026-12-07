@@ -61,7 +61,8 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   Driving > Cockpit steering wheel for this session only; docs/research/cockpit-wheel.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics
   element|attribute|value`, `--lab-capture` (the headset's D3D12 screen image as BMPs in the log folder; xr-sim
   can't capture D3D12 images), `--lab-recenter-at <s>` (a recenter request as a bound controller or wheel button makes,
-  that long after the start; `session.txt` records whether the renderer took it), `--runtime-manifest <json>` (xr-sim x64:
+  that long after the start; `session.txt` records whether the renderer took it), `--lab-toggle-vr-at <s>` (the same for
+  Toggle VR: the headset switches to the virtual screen), `--runtime-manifest <json>` (xr-sim x64:
   `build/xr-sim-x64/xrsim-x64.json`), `--research-env F12020VR_RESEARCH_CAMERAS=1` (camera survey), `F12020VR_RESEARCH_CAMERA_SHAKE=1`
   (camera-shake.csv: the main camera relative to the car's mirror camera) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`,
   `--research-env F12020VR_RESEARCH_ONE_FRAME_STEREO=1` (both eyes from one game frame, lab only: needs

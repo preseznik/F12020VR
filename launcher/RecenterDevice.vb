@@ -302,48 +302,71 @@ Public NotInheritable Class RecenterDeviceForm
     End Sub
 End Class
 
-' The session process (F12020VR.exe --launch) has no window of its own, and the watcher's timer needs a message loop:
-' this thread gives it a hidden top-level window (DirectInput reads a device in the background only for a top-level
-' window of the reading process) and runs its messages until the game has closed. The watcher keeps working when the
-' launcher window is closed, as GRID2VR's separate watcher process does.
+' The session process (F12020VR.exe --launch) has no window of its own, and the watchers' timers need a message loop:
+' this thread gives them a hidden top-level window (DirectInput reads a device in the background only for a top-level
+' window of the reading process) and runs its messages until the game has closed. The watchers keep working when the
+' launcher window is closed, as GRID2VR's separate watcher process does. One watcher per bound button: recenter and
+' Toggle VR, each with its own request file and record.
 Public NotInheritable Class RecenterDeviceHost
     Implements IDisposable
+
+    ' One bound button: what it is, the request file it creates and the record its watcher leaves beside it.
+    Public Structure Watch
+        Public Binding As RecenterDeviceBinding
+        Public RequestPath As String
+        Public LogName As String
+    End Structure
 
     Private ReadOnly worker As Threading.Thread
     Private ReadOnly ready As New Threading.ManualResetEventSlim()
     Private window As Form
-    Private watcher As RecenterDeviceWatcher
-    ' Why the watcher could not start, or "".
+    Private ReadOnly watchers As New List(Of RecenterDeviceWatcher)
+    ' Why a watcher could not start, or "".
     Public Property Failure As String = ""
 
     Public Sub New(libraryPath As String, binding As RecenterDeviceBinding, gameProcessId As Integer, requestPath As String)
-        worker = New Threading.Thread(Sub() Run(libraryPath, binding, gameProcessId, requestPath)) With {.IsBackground = True, .Name = "F12020VR recenter button"}
+        Me.New(libraryPath, {New Watch With {.Binding = binding, .RequestPath = requestPath, .LogName = "recenter-controller.json"}}, gameProcessId)
+    End Sub
+
+    Public Sub New(libraryPath As String, watches As IReadOnlyList(Of Watch), gameProcessId As Integer)
+        worker = New Threading.Thread(Sub() Run(libraryPath, watches, gameProcessId)) With {.IsBackground = True, .Name = "F12020VR controller buttons"}
         worker.SetApartmentState(Threading.ApartmentState.STA)
         worker.Start()
         ready.Wait(TimeSpan.FromSeconds(10))
     End Sub
 
-    Private Sub Run(libraryPath As String, binding As RecenterDeviceBinding, gameProcessId As Integer, requestPath As String)
+    Private Sub Run(libraryPath As String, watches As IReadOnlyList(Of Watch), gameProcessId As Integer)
         Try
             Try
-                window = New Form With {.ShowInTaskbar = False, .Text = "F12020VR recenter button", .FormBorderStyle = FormBorderStyle.None, .Size = New Drawing.Size(1, 1)}
+                window = New Form With {.ShowInTaskbar = False, .Text = "F12020VR controller buttons", .FormBorderStyle = FormBorderStyle.None, .Size = New Drawing.Size(1, 1)}
                 Dim handle = window.Handle ' Created, never shown.
-                watcher = RecenterDeviceWatcher.ForSession(libraryPath, handle, binding, gameProcessId, requestPath)
-                watcher.Start()
+                For Each item In watches
+                    Try
+                        Dim watcher = RecenterDeviceWatcher.ForSession(libraryPath, handle, item.Binding, gameProcessId, item.RequestPath, item.LogName)
+                        watchers.Add(watcher)
+                        watcher.Start()
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is DllNotFoundException OrElse
+                                               TypeOf ex Is BadImageFormatException OrElse TypeOf ex Is EntryPointNotFoundException
+                        Failure = If(Failure = "", "", Failure & " ") & item.LogName & ": " & ex.Message
+                    End Try
+                Next
             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException OrElse
                                        TypeOf ex Is System.ComponentModel.Win32Exception
                 Failure = ex.Message
             Finally
                 ready.Set()
             End Try
-            If watcher IsNot Nothing Then Application.Run()
+            If watchers.Count > 0 Then Application.Run()
         Finally
-            watcher?.Dispose() : watcher = Nothing
+            For Each watcher In watchers
+                watcher.Dispose()
+            Next
+            watchers.Clear()
             window?.Dispose() : window = Nothing
         End Try
     End Sub
 
-    ' Stops the watcher (it records recenter-controller.json in the session's log folder) and its thread.
+    ' Stops the watchers (each records its file in the session's log folder) and their thread.
     Public Sub Dispose() Implements IDisposable.Dispose
         Try
             If window IsNot Nothing AndAlso window.IsHandleCreated Then window.BeginInvoke(New Action(Sub() Application.ExitThread()))

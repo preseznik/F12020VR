@@ -355,6 +355,9 @@ Public Class LauncherSettings
     Public Const OldDefaultToggleVrKey As Integer = 117
     Public Property ToggleVrKey As Integer = DefaultToggleVrKey
     Public Property ToggleVrModifiers As Integer
+    ' Controls: a controller, wheel or button-box button that also toggles VR (DIRT3VR's ToggleVrDevice); machine-specific,
+    ' Nothing for none. Watched like the recenter button (SessionControls.vb), never the same button.
+    Public Property ToggleVrDevice As RecenterDeviceBinding
     ' "normal" (F1 2020's menus), "practice" or "race": the direct start (DirectStart.vb), with Launch and Launch VR.
     Public Property LaunchMode As String = "normal"
     Public Property DirectTrack As String = "melbourne"
@@ -448,6 +451,10 @@ Public Class LauncherSettings
         End If
         If Not RecenterShortcut.Valid(RecenterKey, RecenterModifiers) Then Throw New IOException("Choose another recenter key. Windows shortcuts such as Alt+Tab are reserved.")
         RecenterDevice?.Validate()
+        If ToggleVrDevice IsNot Nothing Then
+            ToggleVrDevice.Validate("Toggle VR")
+            If ToggleVrDevice.SameInput(RecenterDevice) Then Throw New IOException("Toggle VR and recentering need different controller buttons.")
+        End If
         ' Cosmetic: unusable names are dropped rather than refused.
         Dim names = If(ControllerNames, New Dictionary(Of String, String)()).ToArray()
         ControllerNames = Nothing

@@ -827,11 +827,16 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
                 if(devices.padScript) log("XR research pad script taps=%u (F12020VR_RESEARCH_PAD)",devices.padScript);
             }
         }
-        if(state.stereo && state.settings.toggleSet && screen::RecenterPressed(state.settings.toggleKey,state.togglePoll)) {
+        // The Toggle VR key, or the launcher's request for a bound controller or wheel button (Controls tab). The button's
+        // request is taken every frame, so a press while 3D can't switch is dropped rather than kept for later.
+        const bool toggleKey=state.stereo && state.settings.toggleSet && screen::RecenterPressed(state.settings.toggleKey,state.togglePoll);
+        const bool toggleButton=screen::ToggleRequested(state.togglePoll);
+        if(state.stereo && (toggleKey || toggleButton)) {
             state.forcedScreen=!state.forcedScreen;
             // The game's own camera comes back at once: no eye is asked for and a pair in progress is dropped.
             if(state.forcedScreen) { state.pair.reset(); cockpit::Withdraw(); }
-            log("XR toggle key=%s: the headset shows %s",state.settings.toggleKey.Describe().c_str(),state.forcedScreen ? "the virtual screen until it is pressed again" : "3D when the game drives");
+            log("XR toggle %s: the headset shows %s",toggleKey ? ("key="+state.settings.toggleKey.Describe()).c_str() : "button",
+                state.forcedScreen ? "the virtual screen until it is pressed again" : "3D when the game drives");
         }
         menuinput::ResearchGameKeys(state.window);
         // Research: whether the game reads the scripted controller (F12020VR_RESEARCH_PAD), every 600 frames.

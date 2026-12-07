@@ -91,6 +91,8 @@ load in the headset while you try them.
   Launch VR names it and offers **Disable and retry**, for F1 2020 only.
 - To report a problem, turn on **Settings → Diagnostics → Logging**, play until
   it happens, then click **Open logs** and attach the newest session folder.
+  Session logs older than 30 days are removed when the launcher opens; the
+  newest 20 always stay.
 
 Every option is explained in the launcher itself: **?** → **Instructions**, or
 the **Instructions** link on each tab.

@@ -12,7 +12,8 @@ VR
   runtime's `.json` (Browse…).
 - **Menus, loading screens, videos and the pause menu on a flat screen** in front of you; the cockpit and T-cam are
   3D, and the nose and chase cameras and replays' TV cameras are 3D or flat as you choose (**Launcher → Session → 3D
-  views**). The **Toggle VR** key (F12) switches between 3D and the flat screen at any time.
+  views**). The **Toggle VR** key (F12) or a controller, wheel or button-box button switches between 3D and the flat
+  screen at any time.
 - **Recentering** with F11 or a controller, wheel or button-box button, with a level horizon.
 - **The HUD on its own panel** in 3D, placed by distance, size, height and sideways offset.
 - **Seat and HUD menu in the headset** (Tab or the left-stick click): keyboard, Xbox controller and wheel buttons.
@@ -62,4 +63,6 @@ Launcher
 - **Journaled game files**: every file a session changes is recorded first and put back when the game closes, or the
   next time the launcher opens after a crash (**Restore original files** by hand).
 - **Updates from GitHub Releases** with Stable and Experimental rings and **Return to stable**.
+- **Old logs are removed**: session logs older than 30 days (the newest 20 always stay) and update downloads once
+  installed, at most once a day when the launcher opens.
 - **Help**: a topic per subject and an **Instructions** link on each tab.
