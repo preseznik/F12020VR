@@ -13,6 +13,7 @@
 #include "headset_resolution.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
+#include "performance_display.h"
 #include "scene_constants.h"
 #include "screen_settings.h"
 #include "screenshot.h"
@@ -73,6 +74,17 @@ struct ScreenState {
     unsigned padReports{};
     RecenterPoll togglePoll;
     bool timingStarted{}; // the 3D session's performance summary (frame_timing12.h) was started, or tried
+    // Settings > Diagnostics > FPS + GPU usage (F12020VR_PERFORMANCE_DISPLAY=follow|fixed): the strip below the view or
+    // below the HUD's place, in 3D. The frame rate counts submitted pairs from the start of each stretch of 3D.
+    bool perfDisplay{},perfFollow{};
+    SubmittedFrameRate perfRate;
+    ULONGLONG perfDrawn{};
+    std::vector<uint8_t> perfPixels; // BGRA, PerformanceStrip::Width x Height
+    unsigned perfCaptures{},perfDraws{};
+    // The launcher's Stop VR (F12020VR_XR_STOP_FILE, launcher/SessionRequests.vb): polled every StopPollMs.
+    std::wstring stopFile;
+    bool stopFileRead{};
+    ULONGLONG stopNext{};
     // Both eyes from one game frame (F12020VR_RESEARCH_ONE_FRAME_STEREO=1, hud_redirect.h): every game frame renders the left
     // eye and its view lists run again for the right eye at its Present.
     bool oneFrame{};
@@ -158,7 +170,9 @@ void Stop(ScreenState& state,const char* reason) noexcept {
 
 // Opens the XR session with image zero at the back buffer's size and format family.
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
-    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo)) { Stop(state,"initialization"); return false; }
+    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo,state.stereo && state.perfDisplay)) {
+        Stop(state,"initialization"); return false;
+    }
     // The 3D eyes' field of view, cropped as the launcher cropped the game's size (the virtual screen is never cropped).
     if(state.stereo && !state.xr.CropFieldOfView(float(state.fovWidth)/100.f,float(state.fovHeight)/100.f)) { Stop(state,"field-of-view"); return false; }
     if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
@@ -194,6 +208,14 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.settings=screen::Settings::Read(RuntimeLog);
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
     state.diagnostics=screen::Flag(L"F12020VR_DIAGNOSTICS");
+    {
+        char text[16]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_PERFORMANCE_DISPLAY",text,sizeof(text));
+        const std::string_view value(text,length<sizeof(text) ? length : 0);
+        state.perfDisplay=value=="follow" || value=="fixed"; state.perfFollow=value=="follow";
+        if(length && !state.perfDisplay) RuntimeLog("XR FPS / GPU strip setting rejected; the strip stays off");
+        else if(state.perfDisplay) RuntimeLog(state.perfFollow ? "XR FPS / GPU strip on in 3D: below the view" : "XR FPS / GPU strip on in 3D: below the HUD's place");
+    }
     {
         char text[64]{};
         const DWORD length=GetEnvironmentVariableA("F12020VR_HUD",text,sizeof(text));
@@ -505,6 +527,39 @@ bool MenuFrame(ScreenState& state) {
     return state.pair->ShowSeatPanel(state.panelPose,.36f,.48f);
 }
 
+// Settings > Diagnostics > FPS + GPU usage: "FPS 89.9/90  GPU 72%" (amber below 95% of the headset's rate) below the
+// view or the HUD's place, after a complete pair. Redrawn once a second; between redraws the last picture is copied into
+// each new swapchain image. Lab captures save the first few pictures (xr-sim cannot capture D3D12 layers).
+bool PerfFrame(ScreenState& state) {
+    const auto now=GetTickCount64();
+    const bool redraw=!state.perfDrawn || now-state.perfDrawn>=1000;
+    if(redraw) {
+        const XrDuration period=state.xr.DisplayPeriod();
+        const double fps=state.perfRate.Fps(),displayHz=period>0 ? 1e9/double(period) : 0.,gpu=frametiming12::GpuPercent();
+        const auto pixels=PerformanceStrip::Pixels(fps,displayHz,gpu);
+        state.perfPixels.resize(pixels.size()*4);
+        for(size_t i=0;i<pixels.size();++i) {
+            const uint32_t rgba=pixels[i]; auto* bgra=state.perfPixels.data()+i*4;
+            bgra[0]=uint8_t(rgba>>16); bgra[1]=uint8_t(rgba>>8); bgra[2]=uint8_t(rgba); bgra[3]=uint8_t(rgba>>24);
+        }
+        state.perfDrawn=now;
+        if(auto log=logger.load(); log && (state.perfDraws<3 || state.perfDraws%60==0))
+            log("XR FPS / GPU strip fps=%.1f display_hz=%.1f gpu=%.0f%% follow=%u",fps,displayHz,gpu,unsigned(state.perfFollow));
+        ++state.perfDraws;
+        if(state.captureRequested && !state.folder.empty() && state.perfCaptures<3) {
+            const auto image=screenshot::Bmp(PerformanceStrip::Width,PerformanceStrip::Height,state.perfPixels.data(),PerformanceStrip::Width*4,false);
+            const auto path=std::filesystem::path(state.folder)/(L"headset-fps-"+std::to_wstring(++state.perfCaptures)+L".bmp");
+            std::ofstream output(path,std::ios::binary|std::ios::trunc);
+            output.write(reinterpret_cast<const char*>(image.data()),std::streamsize(image.size()));
+        }
+    }
+    auto image=state.pair->AcquirePerfPanel();
+    auto* resource=image.Resource12();
+    if(!resource || !state.copier.Panel(resource,redraw ? state.perfPixels.data() : nullptr,PerformanceStrip::Width,PerformanceStrip::Height,D3D12QueueCopy::PerfPanel) ||
+       !image.Complete()) return false;
+    return state.pair->ShowPerfPanel(state.perfFollow);
+}
+
 // One-frame stereo, between the GPU wait and the replay: every g_scene the replayed lists bind that carries this frame's
 // left eye (its projection holds the left field of view) gets the right eye's view (stereo_scene.h) and, as its previous
 // view, the right eye's of the last frame. Other cameras' g_scene (shadows, mirrors, the reflection cube) stay.
@@ -619,6 +674,12 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                 return true;
             }
             if(!MenuFrame(state)) { Stop(state,"menu-panel-incomplete"); return true; }
+            if(state.perfDisplay && !PerfFrame(state)) {
+                // The strip is a diagnostic: this headset frame is dropped and 3D goes on without it.
+                state.perfDisplay=false; state.pair.reset(); ++state.dropped; state.pairCapture=false;
+                if(log) log("XR FPS / GPU strip failed: the headset goes on without it");
+                return true;
+            }
             bool submitted{};
             if(state.hudRedirected && state.hudTarget.texture) {
                 // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
@@ -653,6 +714,7 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             if(!submitted) { Stop(state,"stereo-pair-incomplete"); return true; }
             ++state.pairs;
             frametiming12::Submitted(true);
+            if(state.perfDisplay) state.perfRate.Frame(GetTickCount64());
             if(log && state.pairs==1)
                 log("XR performance summary GPU load from %s",frametiming12::DriverLoad() ? "the NVIDIA driver (NVML) and the Windows counters" : "the Windows counters");
             if(log && (state.pairs<=3 || state.pairs%300==0))
@@ -689,6 +751,22 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
     return true;
 }
 
+// Stop VR (Launcher > Stop VR, or its notification-area icon; DIRT3VR's xr-stop.request): once the file the launcher
+// named exists, the headset session ends as on any stop and F1 2020 goes on on the monitor. The file stays until the
+// session ends, so the request holds.
+constexpr ULONGLONG StopPollMs=250;
+bool StopRequested(ScreenState& state) noexcept {
+    try {
+        if(!state.stopFileRead) { state.stopFileRead=true; state.stopFile=screen::EnvironmentPath(L"F12020VR_XR_STOP_FILE"); }
+        if(state.stopFile.empty()) return false;
+        const auto now=GetTickCount64();
+        if(now<state.stopNext) return false;
+        state.stopNext=now+StopPollMs;
+        const DWORD attributes=GetFileAttributesW(state.stopFile.c_str());
+        return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
+    } catch(...) { return false; }
+}
+
 struct RenderingScope {
     ScreenState& state;
     explicit RenderingScope(ScreenState& value):state(value) { state.rendering=true; }
@@ -713,6 +791,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         }
         if(GetCurrentThreadId()!=state.ownerThread || !screen::GameWindow(chain)) return;
         RenderingScope rendering(state);
+        if(StopRequested(state)) { Stop(state,"launcher-stop-vr"); return; }
         LARGE_INTEGER presentStart{}; QueryPerformanceCounter(&presentStart);
         struct TimingScope {
             ScreenState& state; const LARGE_INTEGER& start;
@@ -795,6 +874,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
             }
             if(!stereo) {
                 hudredirect::SetSkipShared(false);
+                state.perfRate={}; state.perfDrawn=0; // the strip's next 3D starts a new count
                 // 3D stopped: the menu closes as Esc would, and its keys reach the game again.
                 state.menu.Dismiss(); state.hud=state.menu.CurrentHud(); state.panelPlaced=false; state.menuLast={};
                 menuinput::Withhold(false,false);

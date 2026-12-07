@@ -338,14 +338,8 @@ std::string FileSha256(const std::filesystem::path& path) {
     return text;
 }
 void HookGamingInput() {
-    // The game's own copy, from the game folder (loaded now if the game has not yet: its DllMain does nothing else).
-    wchar_t exe[MAX_PATH]{};
-    if(!GetModuleFileNameW(nullptr,exe,MAX_PATH)) return;
-    const auto path=std::filesystem::path(exe).parent_path()/L"CM.Windows.Gaming.Input.dll";
-    HMODULE module=GetModuleHandleW(L"CM.Windows.Gaming.Input.dll");
-    if(!module) module=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
-    wchar_t loaded[MAX_PATH]{};
-    if(!module || !GetModuleFileNameW(module,loaded,MAX_PATH) || FileSha256(loaded)!=WgiSha256) return;
+    const HMODULE module=KnownGamingInput();
+    if(!module) return;
     auto* count=reinterpret_cast<uint8_t*>(module)+WgiCountRva;
     auto* reading=reinterpret_cast<uint8_t*>(module)+WgiReadingRva;
     if(std::memcmp(count,WgiCountBytes,sizeof(WgiCountBytes)) || std::memcmp(reading,WgiReadingBytes,sizeof(WgiReadingBytes))) return;
@@ -468,6 +462,24 @@ void ReadWheels(const vrmenu::WheelBindings& bindings,bool listening,Frame& fram
     std::erase_if(wheels,[](const Wheel& w) { return w.failures>300; });
 }
 HWND inputWindow{};
+}
+
+HMODULE KnownGamingInput() noexcept {
+    try {
+        static std::once_flag once;
+        static HMODULE known{};
+        std::call_once(once,[] {
+            // The game's own copy, from the game folder (loaded now if the game has not yet: its DllMain does nothing else).
+            wchar_t exe[MAX_PATH]{};
+            if(!GetModuleFileNameW(nullptr,exe,MAX_PATH)) return;
+            const auto path=std::filesystem::path(exe).parent_path()/L"CM.Windows.Gaming.Input.dll";
+            HMODULE module=GetModuleHandleW(L"CM.Windows.Gaming.Input.dll");
+            if(!module) module=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+            wchar_t loaded[MAX_PATH]{};
+            if(module && GetModuleFileNameW(module,loaded,MAX_PATH) && FileSha256(loaded)==WgiSha256) known=module;
+        });
+        return known;
+    } catch(...) { return nullptr; }
 }
 
 bool Attach(HWND window) noexcept {

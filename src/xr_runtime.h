@@ -86,7 +86,7 @@ public:
         bool acquired_{};
     };
 
-    static constexpr uint32_t SeatPanelWidth=768,SeatPanelHeight=1024,PerfPanelWidth=512,PerfPanelHeight=64;
+    static constexpr uint32_t SeatPanelWidth=768,SeatPanelHeight=1024,PerfPanelWidth=640,PerfPanelHeight=64;
     explicit XrRuntime(Logger logger=nullptr) noexcept : logger_(logger) {}
     ~XrRuntime();
     XrRuntime(const XrRuntime&) = delete;
@@ -98,7 +98,9 @@ public:
     // buffer's, which the images' format family must match for CopyTextureRegion (8-bit RGBA or BGRA).
     // overlay: image two (the HUD panel), also at the screen size.
     // seatPanel: image three, the seat and HUD menu's panel (SeatPanelWidth x SeatPanelHeight, premultiplied).
-    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false,bool seatPanel=false) noexcept;
+    // perfPanel: image four, the FPS / GPU strip (PerfPanelWidth x PerfPanelHeight, opaque).
+    bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false,bool seatPanel=false,
+                    bool perfPanel=false) noexcept;
     bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;
     Frame BeginFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Stereo); }

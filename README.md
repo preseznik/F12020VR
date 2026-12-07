@@ -44,6 +44,10 @@ F12020VR requires your own copy of F1 2020. No game files or saves are included.
   flashbacks for that session only; your F1 2020 settings stay as they are.
 - **Controls → Driving** binds your keys, controller, wheel, pedals and
   shifter, calibrates them and sets force feedback, instead of F1 2020's menus.
+- **Controls → Driving → Controller rumble** makes F1 2020's Xbox controller
+  rumble stronger and adds engine and braking rumble made from the game's UDP
+  telemetry. Sessions turn the telemetry on for themselves and put your setting
+  back after; your own telemetry for SimHub or a dashboard keeps working.
 - **Graphics → Desktop** and **Desktop quality** set the resolution and F1
   2020's graphics options for the monitor.
 
@@ -64,13 +68,17 @@ F12020VR requires your own copy of F1 2020. No game files or saves are included.
    - **Tab** (or the left-stick click) opens the seat and HUD menu in 3D: the
      arrow keys move your seat, **H** goes to the next page, **Enter** saves.
 5. When F1 2020 closes, F12020VR puts back the game files it changed for the
-   session.
+   session. **End session** (Launch VR's button while the game runs) closes
+   it; **Stop VR** turns the headset off and keeps the game on the monitor.
+   Closing the launcher meanwhile leaves its icon in the notification area.
 
 The game keeps running when its window isn't in front, with your wheel and
 force feedback working. Picture options are under **Graphics**: **Graphics
 preset** (VR Ultra to VR Potato, and **Recommend for this PC** from your last
 3D session's frame rate), **VR rendering** (render scale, field of view, helmet
-view, anti-aliasing), **Quality settings** and **VR HUD**.
+view, anti-aliasing), **Quality settings** and **VR HUD**. **Settings →
+Diagnostics → FPS + GPU usage** shows the frame rate and the graphics card's
+load in the headset while you try them.
 
 ## If something goes wrong
 

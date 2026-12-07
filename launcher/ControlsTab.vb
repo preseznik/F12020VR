@@ -12,6 +12,8 @@ Imports System.Windows.Forms
 '   players needn't use F1 2020's Controls menu. The window saves them itself (driving-controls.json).
 ' - Cockpit steering wheel: Default or Follow and the real wheel's rotation (GRIDAUTOSPORTVR's Controls > Driving >
 '   Cockpit steering wheel; src/cockpit_wheel.h, docs/research/cockpit-wheel.md). Hide driver is not built yet.
+' - Controller rumble: the strength of F1 2020's own Xbox controller rumble, and engine and braking rumble from its UDP
+'   telemetry (DIRT3VR's Controls > General; RumbleLaunch, src/rumble.h).
 ' - Controllers: the Live input and force feedback window (DrivingInputMonitor.vb) with F1 2020's own presets.
 ' The other mods' force feedback shaping is not carried: F1 2020 drives force feedback itself.
 ' Everything else here is kept with Save settings or Launch VR, like the rest of the launcher.
@@ -37,6 +39,12 @@ Public NotInheritable Class ControlsTab
     Private ReadOnly cockpitWheel As New ComboBox With {.Name = "CockpitWheel", .AccessibleName = "Cockpit steering wheel", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly wheelRotation As New ValueSlider("WheelRotation", LauncherSettings.MinWheelRotation \ 10, LauncherSettings.MaxWheelRotation \ 10, 90,
                                                       valueLabels:=Enumerable.Range(LauncherSettings.MinWheelRotation \ 10, (LauncherSettings.MaxWheelRotation - LauncherSettings.MinWheelRotation) \ 10 + 1).Select(Function(tens) (tens * 10).ToString(Globalization.CultureInfo.InvariantCulture) & "°").ToArray())
+    ' Controller rumble: 100-400% in 10% steps; engine and braking 0-100% in 5% steps, 0 shown as Off.
+    Private ReadOnly rumbleStrength As New ValueSlider("RumbleStrength", 10, 40, LauncherSettings.DefaultRumbleStrength \ 10, valueLabels:=RumbleLabels(10, 40, 10, ""), recommendedValue:=LauncherSettings.DefaultRumbleStrength \ 10)
+    Private ReadOnly rumbleEngine As New ValueSlider("RumbleEngine", 0, 20, LauncherSettings.DefaultRumbleEngine \ 5, valueLabels:=RumbleLabels(0, 20, 5, "Off"), recommendedValue:=LauncherSettings.DefaultRumbleEngine \ 5)
+    Private ReadOnly rumbleBraking As New ValueSlider("RumbleBraking", 0, 20, LauncherSettings.DefaultRumbleBraking \ 5, valueLabels:=RumbleLabels(0, 20, 5, "Off"), recommendedValue:=LauncherSettings.DefaultRumbleBraking \ 5)
+    Public Const RumbleHelp As String = "Makes F1 2020's own Xbox controller rumble stronger, since a controller feels little of it: 100% is the game's own, 300% by default, up to 400%. Weak rumble gets about that many times stronger, strong rumble eases towards full; the trigger rumble too. Turning vibration off in F1 2020 still turns the game's rumble off."
+    Public Const RumbleEffectsHelp As String = "Engine and Braking add rumble F1 2020 doesn't have, made from its UDP telemetry: Engine hums with the revs and pulses at the rev limiter, Braking rumbles as you brake at speed, with a fast pulse when a wheel locks. Off turns either off (40% and 60% by default). Only a controller you drive with gets them: one F1 2020 rumbles, or whose buttons, sticks or triggers you used in the last 20 seconds. Sessions turn F1 2020's UDP telemetry on and keep it on this PC, and put your setting back after. If your own UDP telemetry is on (for SimHub, a dashboard or a motion rig) with format 2020, F12020VR reads it and still sends it on; with another format there is no engine or braking rumble, and your setting is left as it is. The session log says where the telemetry came from."
     Private ReadOnly names As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
     Private recenterKey, recenterModifiers, toggleKey, toggleModifiers As Integer
     Private recenterDevice As RecenterDeviceBinding
@@ -52,6 +60,7 @@ Public NotInheritable Class ControlsTab
         recenterDevice = settings.RecenterDevice
         keepLevel.Checked = settings.RecenterKeepLevel
         ShowCockpitWheel(settings)
+        ShowRumble(settings)
         For Each item In If(settings.ControllerNames, New Dictionary(Of String, String)())
             names(item.Key) = item.Value
         Next
@@ -159,6 +168,15 @@ Public NotInheritable Class ControlsTab
         tips.SetToolTip(wheelRotation, "Your wheel's rotation lock to lock, as set in its driver software (900° is common). Used by Follow.")
         AddHandler cockpitWheel.SelectedIndexChanged, Sub() wheelRotation.Enabled = cockpitWheel.SelectedIndex > 0
         ShowCockpitWheel(Nothing)
+        Dim rumble = LauncherLayout.Section(body, "Controller rumble")
+        LauncherLayout.Field(rumble, "Strength", rumbleStrength)
+        rumble.Controls.Add(Note("RumbleStrengthNote", RumbleHelp))
+        LauncherLayout.Field(rumble, "Engine", rumbleEngine)
+        LauncherLayout.Field(rumble, "Braking", rumbleBraking)
+        rumble.Controls.Add(Note("RumbleEffectsNote", RumbleEffectsHelp))
+        tips.SetToolTip(rumbleStrength, "Default: 300%. 100% is F1 2020's own rumble.")
+        tips.SetToolTip(rumbleEngine, "Default: 40%. Hums with the revs on the light motor; Off turns it off.")
+        tips.SetToolTip(rumbleBraking, "Default: 60%. Rumbles as you brake at speed, pulsing when a wheel locks; Off turns it off.")
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
         section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
@@ -185,6 +203,16 @@ Public NotInheritable Class ControlsTab
         wheelRotation.Enabled = cockpitWheel.SelectedIndex > 0
     End Sub
 
+    Private Sub ShowRumble(settings As LauncherSettings)
+        rumbleStrength.Value = Math.Clamp(settings.RumbleStrength \ 10, 10, 40)
+        rumbleEngine.Value = Math.Clamp(settings.RumbleEngine \ 5, 0, 20)
+        rumbleBraking.Value = Math.Clamp(settings.RumbleBraking \ 5, 0, 20)
+    End Sub
+
+    Private Shared Function RumbleLabels(low As Integer, high As Integer, stepPercent As Integer, zeroLabel As String) As String()
+        Return Enumerable.Range(low, high - low + 1).Select(Function(value) If(value = 0 AndAlso zeroLabel <> "", zeroLabel, (value * stepPercent).ToString(Globalization.CultureInfo.CurrentCulture) & "%")).ToArray()
+    End Function
+
     ' Device names for the wheel button labels.
     Private Sub Remember(seen As IReadOnlyDictionary(Of String, String))
         If seen Is Nothing OrElse seen.Count = 0 Then Return
@@ -202,6 +230,7 @@ Public NotInheritable Class ControlsTab
         settings.RecenterKeepLevel = keepLevel.Checked
         settings.CockpitWheel = LauncherSettings.CockpitWheels(Math.Max(0, cockpitWheel.SelectedIndex))
         settings.WheelRotation = wheelRotation.Value * 10
+        settings.RumbleStrength = rumbleStrength.Value * 10 : settings.RumbleEngine = rumbleEngine.Value * 5 : settings.RumbleBraking = rumbleBraking.Value * 5
         settings.RememberControllers(names)
     End Sub
 
@@ -212,6 +241,7 @@ Public NotInheritable Class ControlsTab
         recenterDevice = settings.RecenterDevice
         keepLevel.Checked = settings.RecenterKeepLevel
         ShowCockpitWheel(settings)
+        ShowRumble(settings)
         UpdateLabels()
     End Sub
 

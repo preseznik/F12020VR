@@ -2,24 +2,27 @@ Imports System.Runtime.InteropServices
 Imports System.Text
 Imports Microsoft.Win32
 
-' F1 2020 imports d3d11.dll by name, so Windows normally picks F12020VR's copy in the game
-' folder. When it doesn't, the game runs flat and VR never starts. This names the cause
-' (adapted from GRID2VR's renderer-load check in tools/Game-Executable.ps1 and
-' tools/User-Session.ps1).
+' F1_2020_dx12.exe imports dxgi.dll by name, so Windows normally picks F12020VR's copy in the game folder (the research
+' sessions' F1_2020.exe: d3d11.dll). When it doesn't, the game runs flat and VR never starts. This names the cause
+' (ProJict 01748f6a; DIRT3VR b7cbb8a launcher/RendererLoad.vb, adapted from GRID2VR's renderer-load check in
+' tools/Game-Executable.ps1 and tools/User-Session.ps1). The session process checks before it changes any file
+' (LaunchBlock) and once the game window exists (Diagnose); the window shows the explanation.
 Public NotInheritable Class RendererLoadResult
     Public Property Schema As Integer = 1
     Public Property RendererLoaded As Boolean
     Public Property Reason As String = ""
     Public Property ProxyPresent As Boolean
     Public Property ProxyUnchanged As Boolean
-    Public Property LoadedD3d11 As String() = Array.Empty(Of String)()
+    ' The proxy's file name (dxgi.dll, or d3d11.dll for research sessions) and where the game loaded that name from.
+    Public Property ProxyName As String = ""
+    Public Property LoadedModules As String() = Array.Empty(Of String)()
     Public Property PreferSystem32Images As Boolean?
     Public Property Message As String
 End Class
 
 Public NotInheritable Class RendererLoad
     Public Const Loaded As String = "loaded", NotInspected As String = "not_inspected", ProxyMissing As String = "proxy_missing",
-                 ProxyChanged As String = "proxy_changed", PreferSystem32Policy As String = "prefer_system32_policy", WindowsD3d11Loaded As String = "windows_d3d11_loaded"
+                 ProxyChanged As String = "proxy_changed", PreferSystem32Policy As String = "prefer_system32_policy", WindowsDllLoaded As String = "windows_dll_loaded"
 
     Private Sub New()
     End Sub
@@ -47,20 +50,20 @@ Public NotInheritable Class RendererLoad
         If Not proxyPresent Then Return ProxyMissing
         If Not proxyUnchanged Then Return ProxyChanged
         If preferSystem32 = True Then Return PreferSystem32Policy
-        Return WindowsD3d11Loaded
+        Return WindowsDllLoaded
     End Function
 
-    ' Player-facing explanation; Nothing when no failure is proven.
-    Public Shared Function Message(reason As String) As String
+    ' Player-facing explanation; Nothing when no failure is proven. proxyName: the file F12020VR places (dxgi.dll).
+    Public Shared Function Message(reason As String, Optional proxyName As String = "dxgi.dll") As String
         Select Case reason
             Case ProxyMissing
-                Return "F1 2020 started without F12020VR: F12020VR's d3d11.dll was removed from the game folder before the game loaded it. This is usually antivirus; check Windows Security → Protection history, allow the file or exclude the game folder, then launch VR again."
+                Return "F1 2020 started without F12020VR: F12020VR's " & proxyName & " was removed from the game folder before the game loaded it. This is usually antivirus; check Windows Security → Protection history, allow the file or exclude the game folder, then launch again."
             Case ProxyChanged
-                Return "F1 2020 started without F12020VR: the d3d11.dll in the game folder was replaced before the game loaded it. Check for another mod or tool that installs a d3d11.dll, then launch VR again."
+                Return "F1 2020 started without F12020VR: the " & proxyName & " in the game folder was replaced before the game loaded it. Check for another mod or tool that installs a " & proxyName & " (ReShade, for one), then launch again."
             Case PreferSystem32Policy
-                Return "F1 2020 started without F12020VR: the Windows rule 'prefer system32 images' made the game use Windows' own d3d11.dll. Close F12020VR and start it again from its Start menu shortcut, not through another launcher, then launch VR again."
-            Case WindowsD3d11Loaded
-                Return "F1 2020 started without F12020VR: Windows could not load F12020VR's d3d11.dll and used its own. Install the latest Microsoft Visual C++ 2015-2022 Redistributable (x64) and check Windows Security → Protection history for a blocked file, then launch VR again."
+                Return "F1 2020 started without F12020VR: the Windows rule 'prefer system32 images' made the game use Windows' own " & proxyName & ". Close F12020VR and start it again from its Start menu shortcut, not through another launcher, then launch again."
+            Case WindowsDllLoaded
+                Return "F1 2020 started without F12020VR: Windows loaded its own " & proxyName & " instead of F12020VR's from the game folder. Check Windows Security → Protection history for a blocked file and that no other tool redirects the game's DLLs, then launch again."
             Case Else
                 Return Nothing
         End Select
@@ -124,35 +127,35 @@ Public NotInheritable Class RendererLoad
         End Try
     End Function
 
-    ' Before a VR launch: the game inherits the launcher's image-load rule, and exploit
-    ' protection can force it for F1_2020.exe. Empty when nothing blocks the launch.
-    Public Shared Function LaunchBlock(context As InstallContext) As String
-        If ExploitProtectionForces(Path.Combine(context.GameRoot, "F1_2020.exe")) Then
-            Return "F12020VR did not start F1 2020: Windows exploit protection forces 'prefer system32 images' (PreferSystem32) for F1_2020.exe, so the game would use Windows' own d3d11.dll instead of F12020VR's. Remove that exploit-protection setting for F1_2020.exe, then launch again."
+    ' Before a session changes any file: the game inherits the launcher's image-load rule, and exploit protection can
+    ' force it for the executable. Empty when nothing blocks the launch.
+    Public Shared Function LaunchBlock(context As InstallContext, executableName As String, proxyName As String) As String
+        If ExploitProtectionForces(Path.Combine(context.GameRoot, executableName)) Then
+            Return "F12020VR did not start F1 2020: Windows exploit protection forces 'prefer system32 images' (PreferSystem32) for " & executableName & ", so the game would use Windows' own " & proxyName & " instead of F12020VR's. Remove that exploit-protection setting for " & executableName & ", then launch again."
         End If
         If PrefersSystem32Images(Environment.ProcessId) = True Then
-            Return "F12020VR did not start F1 2020: F12020VR itself was started with the Windows rule 'prefer system32 images', which F1 2020 would inherit and then use Windows' own d3d11.dll. Close F12020VR and start it again from its Start menu shortcut, not through another launcher (if that is Steam, exit Steam completely and start it again first)."
+            Return "F12020VR did not start F1 2020: F12020VR itself was started with the Windows rule 'prefer system32 images', which F1 2020 would inherit and then use Windows' own " & proxyName & ". Close F12020VR and start it again from its Start menu shortcut, not through another launcher (if that is Steam, exit Steam completely and start it again first)."
         End If
         Return ""
     End Function
 
-    ' After the game window exists: which d3d11.dll F1 2020 loaded, saved as renderer-load.json in the session logs.
-    Public Shared Function Diagnose(context As InstallContext, processId As Integer, logDirectory As String) As RendererLoadResult
-        Dim proxy = Path.GetFullPath(Path.Combine(context.GameRoot, "d3d11.dll"))
+    ' After the game window exists: where F1 2020 loaded proxyName from, saved as renderer-load.json in the session
+    ' logs. proxyHash: the SHA-256 of the proxy the session placed.
+    Public Shared Function Diagnose(context As InstallContext, processId As Integer, logDirectory As String, proxyName As String, proxyHash As String) As RendererLoadResult
+        Dim proxy = Path.GetFullPath(Path.Combine(context.GameRoot, proxyName))
         Dim present = File.Exists(proxy)
-        Dim payload = Path.Combine(context.PackageRoot, "payload", "d3d11.dll")
         Dim unchanged = present
         Try
-            If present AndAlso File.Exists(payload) Then unchanged = SafeFiles.Hash(proxy) = SafeFiles.Hash(payload)
+            If present AndAlso proxyHash <> "" Then unchanged = String.Equals(SafeFiles.Hash(proxy), proxyHash, StringComparison.OrdinalIgnoreCase)
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
         End Try
-        Dim modules = ModulePaths(processId, "d3d11.dll")
+        Dim modules = ModulePaths(processId, proxyName)
         Dim preferSystem32 = PrefersSystem32Images(processId)
-        Dim result As New RendererLoadResult With {.ProxyPresent = present, .ProxyUnchanged = unchanged, .LoadedD3d11 = If(modules, Array.Empty(Of String)()), .PreferSystem32Images = preferSystem32,
-                                                   .Reason = Classify(proxy, present, unchanged, modules, preferSystem32)}
+        Dim result As New RendererLoadResult With {.ProxyName = proxyName, .ProxyPresent = present, .ProxyUnchanged = unchanged, .LoadedModules = If(modules, Array.Empty(Of String)()),
+                                                   .PreferSystem32Images = preferSystem32, .Reason = Classify(proxy, present, unchanged, modules, preferSystem32)}
         result.RendererLoaded = result.Reason = Loaded
-        result.Message = Message(result.Reason)
-        If logDirectory IsNot Nothing Then
+        result.Message = Message(result.Reason, proxyName)
+        If logDirectory IsNot Nothing AndAlso logDirectory <> "" Then
             Try
                 SafeFiles.SaveJson(Path.Combine(logDirectory, "renderer-load.json"), result)
             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException

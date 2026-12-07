@@ -92,6 +92,8 @@ void Presented(LONGLONG started) noexcept {
 
 bool DriverLoad() noexcept { return Owner() && state->gpu.UsesDriver(); }
 
+double GpuPercent() noexcept { return Owner() ? state->gpu.Percent() : -1.; }
+
 void Stop() noexcept {
     if(!Owner()) return;
     Write(true);

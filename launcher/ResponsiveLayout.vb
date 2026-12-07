@@ -314,6 +314,7 @@ Public Class LauncherFooter
         If stopVr IsNot Nothing Then Controls.Add(stopVr)
         For Each button In Controls.OfType(Of Button)()
             AddHandler button.VisibleChanged, Sub() PerformLayout()
+            AddHandler button.TextChanged, Sub() PerformLayout() ' Launch VR / End session, Stop VR / VR stopped
         Next
     End Sub
     Protected Overrides Sub OnLayout(e As LayoutEventArgs)

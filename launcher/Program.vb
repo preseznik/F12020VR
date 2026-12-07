@@ -15,7 +15,9 @@ Imports System.Windows.Forms
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
 ' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
 ' controller button would make), --driving-controls <json> (Controls > Driving's file for this session),
-' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session) and
+' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
+' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --lab-stop-vr-at
+' <seconds> (Stop VR as the launcher's button makes it, that long after the game started) and
 ' --assists ai=85,gearbox=automatic,braking=off,abs=on,tc=off,line=corners,damage=full,flashbacks=off (Launcher >
 ' Difficulty and assists for this session, any of them).
 ' The saved settings stay as they are.
@@ -140,6 +142,8 @@ Public Module Program
             If steady <> "on" AndAlso steady <> "off" Then Throw New ArgumentException("--steady-camera takes on or off.")
             result.SteadyCamera = steady = "on"
         End If
+        result.PerformanceDisplay = Argument(arguments, "--performance-display", "")
+        If result.PerformanceDisplay <> "" AndAlso Not LauncherSettings.PerformanceDisplays.Contains(result.PerformanceDisplay) Then Throw New ArgumentException("--performance-display takes off, follow or fixed.")
         result.CockpitWheel = Argument(arguments, "--cockpit-wheel", "")
         If result.CockpitWheel <> "" AndAlso Not LauncherSettings.CockpitWheels.Contains(result.CockpitWheel) Then Throw New ArgumentException("--cockpit-wheel takes game or follow.")
         Dim rotation = Argument(arguments, "--wheel-rotation", "")
@@ -172,6 +176,12 @@ Public Module Program
                 Throw New ArgumentException("--fov takes " & lowest & " to 100 (percent; down to " & LauncherSettings.MinimumHelmetFieldOfView & " with --helmet-view).")
             End If
             result.FieldOfView = percent
+        End If
+        Dim stopVrAt = Argument(arguments, "--lab-stop-vr-at", "")
+        If stopVrAt <> "" Then
+            Dim value As Integer
+            If Not Integer.TryParse(stopVrAt, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, value) OrElse value < 5 OrElse value > 86400 Then Throw New ArgumentException("--lab-stop-vr-at takes 5 to 86400 seconds.")
+            result.LabStopVrAt = TimeSpan.FromSeconds(value)
         End If
         Dim recenterAt = Argument(arguments, "--lab-recenter-at", "")
         If recenterAt <> "" Then

@@ -79,11 +79,11 @@ bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWid
       catch(...) { Report("XR initialization exception"); }
     Shutdown(); failed_=true; return false;
 }
-bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay,bool seatPanel) noexcept {
+bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay,bool seatPanel,bool perfPanel) noexcept {
     if(instance_ || !device || !queue || screenWidth>MaxDimension || screenHeight>MaxDimension || (screenWidth==0)!=(screenHeight==0)) return false;
     ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
     d3d12_=true; device12_=device; queue12_=queue; screenWidth_=screenWidth; screenHeight_=screenHeight; screenFormat_=screenFormat;
-    overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=false;
+    overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=perfPanel;
     try {
         if(InitializeResources(nullptr,1.f,0,0)) return true;
     } catch(const std::exception& error) { Report("XR initialization exception: %s",error.what()); }
@@ -461,7 +461,7 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     perf.space=space_; perf.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
     perf.subImage.swapchain=eyes_[4].handle;
     perf.subImage.imageRect.extent={int32_t(eyes_[4].width),int32_t(eyes_[4].height)};
-    perf.size=perfFollow_ ? XrExtent2Df{.6f*perfScale,.075f*perfScale} : XrExtent2Df{.8f*perfScale,.1f*perfScale};
+    perf.size=perfFollow_ ? XrExtent2Df{.75f*perfScale,.075f*perfScale} : XrExtent2Df{1.f*perfScale,.1f*perfScale}; // 10:1, the strip's 640x64
     if(complete && eyes_[4].completed) {
         try {
             perf.pose=perfFollow_ ? math::OffsetPose(math::CenterPose(views_),{0,-.45f*perfScale,-1.5f*perfScale}) :

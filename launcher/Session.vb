@@ -65,6 +65,10 @@ Public Class SessionStatus
     Public Property WindowClass As String = ""
     Public Property LogFolder As String = ""
     Public Property ErrorDetails As String = ""
+    ' Why F1 2020 runs without F12020VR (RendererLoad.Diagnose, once its window exists); "" when the proxy loaded.
+    Public Property RendererMessage As String = ""
+    ' Stop VR's request file (SessionRequests), "" for sessions without it (Launch on the monitor, research sessions).
+    Public Property StopVrPath As String = ""
     Public Property UpdatedUtc As DateTime = DateTime.UtcNow
 
     Public Shared Function PathFor(context As InstallContext) As String
@@ -139,6 +143,8 @@ Public Class VrSessionOptions
     ' Lab runs: the session asks the renderer to recenter this long after the game started, as a bound controller or
     ' wheel button would (--lab-recenter-at; launcher/SessionControls.vb).
     Public Property LabRecenterAt As TimeSpan?
+    ' Lab runs: Stop VR as the launcher's button makes it, that long after the game started (--lab-stop-vr-at; SessionRequests).
+    Public Property LabStopVrAt As TimeSpan?
     ' Lab runs: Graphics > Performance switched on for this session only.
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
@@ -153,6 +159,8 @@ Public Class VrSessionOptions
     Public Property FlatViews As String
     ' Lab runs: Steady camera in VR on or off for this session only (Nothing = the saved choice).
     Public Property SteadyCamera As Boolean?
+    ' Lab runs: Settings > Diagnostics > FPS + GPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
+    Public Property PerformanceDisplay As String = ""
     ' Lab runs: Controls > Driving > Cockpit steering wheel for this session only ("" and 0 = the saved choices).
     Public Property CockpitWheel As String = ""
     Public Property WheelRotation As Integer
@@ -257,6 +265,11 @@ Public Class VrSession
         Console.WriteLine(state & ": " & message)
     End Sub
 
+    ' A session's last report, after the renderer explanation when the game ran without F12020VR.
+    Private Function Ended(message As String) As String
+        Return If(status.RendererMessage <> "", status.RendererMessage & " " & message, message)
+    End Function
+
     Private Sub Progress(message As String, Optional state As String = "Preparing")
         status.StartupMessage = message
         Report(state, message)
@@ -306,6 +319,7 @@ Public Class VrSession
             If options.HelmetView Then settings.VrHelmetView = True
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
             If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
+            If options.PerformanceDisplay <> "" Then settings.PerformanceDisplay = options.PerformanceDisplay
             If options.CockpitWheel <> "" Then settings.CockpitWheel = options.CockpitWheel
             If options.WheelRotation > 0 Then settings.WheelRotation = options.WheelRotation
             If options.FlatViews IsNot Nothing Then
@@ -316,6 +330,11 @@ Public Class VrSession
             If options.LighterReflections Then settings.LighterReflections = True
             If options.SharedOncePerPair Then settings.SharedOncePerPair = True
             settings.Validate()
+            ' The game inherits this process's image-load rule: refuse before the headset check and any file change if it
+            ' would skip F12020VR's proxy (RendererLoad).
+            Dim blocked = RendererLoad.LaunchBlock(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName),
+                                                   Package.ProxyName(If(options.Research, Package.ResearchProxyPayload, Package.ProxyPayload)))
+            If blocked <> "" Then Throw New IOException(blocked)
             Dim runtime = VrRuntime.Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
             Progress("Checking " & runtime.Name & " and the headset…", "Checking")
             ' OpenXR add-ons (ReShade, OBS Mirror): the remembered ones stay off while their registration is unchanged, and
@@ -345,6 +364,7 @@ Public Class VrSession
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "performance_display=" & If(stereo, settings.PerformanceDisplay, "off"),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & options.BenchmarkText()})
             Progress("Preparing game files…")
@@ -356,11 +376,14 @@ Public Class VrSession
             File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"direct_start=" & If(direct, settings.LaunchMode & " " & settings.DirectTrack & " " & settings.DirectWeather & " " & settings.DirectDriver &
                                                                                             " laps=" & settings.DirectLaps & " cars=" & DirectStart.Grid(settings).Cars & " grid=" & DirectStart.Grid(settings).Slot & " camera=" & settings.DirectCamera & If(settings.DirectRepeat, " repeat", " once"), ""),
                                                                                      "direct_assists=" & If(direct, DirectAssists.Environment(settings), "")})
+            ' Controls > Driving > Controller rumble (RumbleLaunch): the session's UDP telemetry, when it needs turning on.
+            Dim telemetry = RumbleLaunch.Plan(RumbleLaunch.ReadGraphics(context), settings)
+            File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"rumble=" & RumbleLaunch.Summary(settings, telemetry)})
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
             Dim presets = DrivingPresets(benchmark IsNot Nothing, logFolder)
             files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections,
-                                                                                                      settings.VrGraphicsQuality, quality, settings.VrAntiAliasing).Concat(options.GraphicsChanges)),
+                                                                                                      settings.VrGraphicsQuality, quality, settings.VrAntiAliasing).Concat(RumbleLaunch.SessionChanges(telemetry)).Concat(options.GraphicsChanges)),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName, presets)
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
@@ -378,6 +401,8 @@ Public Class VrSession
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
             ' Steady camera in VR: the game's own camera movement and shakes off, in 3D and on the virtual screen alike.
             start.Environment("F12020VR_STEADY_CAMERA") = If(settings.VrSteadyCamera, "1", "0")
+            ' Settings > Diagnostics > FPS + GPU usage: the headset's strip in 3D (src/screen_vr12.cpp).
+            If stereo AndAlso settings.PerformanceDisplay <> "off" Then start.Environment("F12020VR_PERFORMANCE_DISPLAY") = settings.PerformanceDisplay
             ' Controls > Driving > Cockpit steering wheel: Follow turns the cockpit wheel with the real one (src/cockpit_wheel.h).
             Dim rotation = settings.WheelRotationEnvironment()
             If rotation <> "" Then
@@ -395,6 +420,7 @@ Public Class VrSession
             ' The direct start: the benchmark's followed car stays the player's (src/direct_start.h).
             If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
             DirectAssists.Configure(start, settings, direct)
+            RumbleLaunch.Configure(start, settings, telemetry)
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
@@ -424,15 +450,29 @@ Public Class VrSession
             ' Controls: the recenter button's request file and watcher (launcher/SessionControls.vb).
             Dim controls = SessionControls.Plan(context, settings, logFolder, options.LabRecenterAt)
             controls.Configure(start)
+            ' Stop VR (SessionRequests): the DX12 renderer takes the request; the DX11 research proxy has no headset session to stop.
+            Dim stopVr = If(options.Research, "", Path.Combine(logFolder, SessionRequests.StopVrFileName))
+            If stopVr <> "" Then
+                If File.Exists(stopVr) Then File.Delete(stopVr)
+                start.Environment(SessionRequests.StopVrVariable) = stopVr
+            Else
+                start.Environment.Remove(SessionRequests.StopVrVariable)
+            End If
+            status.StopVrPath = stopVr
             Progress("Starting F1 2020…")
-            WaitForGame(start, controls)
+            WaitForGame(start, controls, (proxyName, proxyHash))
+            If stopVr <> "" Then
+                File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"stop_vr=" & If(File.Exists(stopVr), "requested", "")})
+                If File.Exists(stopVr) Then File.Delete(stopVr)
+            End If
+            status.StopVrPath = ""
             Progress("Restoring original files…", "Restoring")
             If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then
                 Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
             End If
             Restore(context)
             If benchmark IsNot Nothing Then DirectStart.RemoveSessionResults(context, resultsBefore, startedUtc)
-            Report("Ready", "The VR session ended and the original files were restored.")
+            Report("Ready", Ended("The VR session ended and the original files were restored."))
         Catch ex As Exception
             Dim message = ex.Message
             If Not InstallContext.GameRunning() Then
@@ -458,7 +498,7 @@ Public Class VrSession
     ' Whether a normal Launch has game changes to apply, so it runs as a session (proxy placed, files restored after).
     ' Without any, Launch starts the game as before and changes nothing.
     Public Shared Function DesktopNeedsSession(settings As LauncherSettings, Optional driving As DrivingControls = Nothing) As Boolean
-        Return settings.SkipIntroVideos OrElse settings.LaunchMode <> "normal" OrElse DesktopGraphics.Changed(settings) OrElse
+        Return settings.SkipIntroVideos OrElse settings.LaunchMode <> "normal" OrElse DesktopGraphics.Changed(settings) OrElse RumbleLaunch.Wanted(settings) OrElse
                (driving IsNot Nothing AndAlso driving.Applies AndAlso driving.NormalLaunch)
     End Function
 
@@ -486,11 +526,13 @@ Public Class VrSession
     End Function
 
     ' Normal Launch (ProJict 8f2c8569): DIRT3VR's desktop startup session. The DX12 proxy goes in for F12020VR's game
-    ' changes only (no VR: F12020VR_ACTIVE stays unset), so far the skipped intro logos and transition videos. Every
-    ' file is journaled and restored as for Launch VR; the game's graphics settings are not changed.
+    ' changes only (no VR: F12020VR_ACTIVE stays unset): skipped intro logos and transition videos, Graphics > Desktop,
+    ' the direct start, driving controls and controller rumble. Every file is journaled and restored as for Launch VR.
     Private Sub RunDesktop(files As SessionFiles, settings As LauncherSettings)
         status.LogFolder = CreateLogFolder()
         Dim payload = Package.ProxyPayload
+        Dim blocked = RendererLoad.LaunchBlock(context, InstallContext.Dx12ExecutableName, Package.ProxyName(payload))
+        If blocked <> "" Then Throw New IOException(blocked)
         Dim proxyHash = SafeFiles.Hash(Package.Verified(context, payload))
         File.WriteAllLines(Path.Combine(status.LogFolder, "session.txt"), {"launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "mode=desktop",
             "game=" & context.GameRoot, "proxy=" & payload & " " & proxyHash, "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
@@ -504,9 +546,11 @@ Public Class VrSession
         Dim resultsBefore = DirectStart.ResultFiles(context)
         Dim startedUtc = DateTime.UtcNow
         ' Graphics > Desktop's choices for this session (journaled; the player's own come back when the game closes).
-        File.AppendAllLines(Path.Combine(status.LogFolder, "session.txt"), {"desktop_graphics=" & DesktopGraphics.Describe(settings)})
+        ' Controls > Driving > Controller rumble, as for Launch VR.
+        Dim telemetry = RumbleLaunch.Plan(RumbleLaunch.ReadGraphics(context), settings)
+        File.AppendAllLines(Path.Combine(status.LogFolder, "session.txt"), {"desktop_graphics=" & DesktopGraphics.Describe(settings), "rumble=" & RumbleLaunch.Summary(settings, telemetry)})
         Dim presets = DrivingPresets(benchmark IsNot Nothing, status.LogFolder)
-        files.Prepare(proxyHash, Package.ProxyHashes(context), DesktopGraphics.Changes(settings), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
+        files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(DesktopGraphics.Changes(settings).Concat(RumbleLaunch.SessionChanges(telemetry))), Sub() Worker.Invoke(context, "install-proxy", payload:=payload),
                       benchmark, Package.ProxyName(payload), presets)
         Dim start = Session.DesktopStartInfo(context)
         start.Environment.Remove("F12020VR_ACTIVE")
@@ -517,16 +561,17 @@ Public Class VrSession
         If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
         If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
         DirectAssists.Configure(start, settings, direct)
+        RumbleLaunch.Configure(start, settings, telemetry)
         For Each pair In options.ResearchEnvironment
             start.Environment(pair.Key) = pair.Value
         Next
         Progress("Starting F1 2020…")
-        WaitForGame(start)
+        WaitForGame(start, renderer:=(Package.ProxyName(payload), proxyHash))
         Progress("Restoring original files…", "Restoring")
         If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
         Restore(context)
         If benchmark IsNot Nothing Then DirectStart.RemoveSessionResults(context, resultsBefore, startedUtc)
-        Report("Ready", "F1 2020 closed and its original files were restored.")
+        Report("Ready", Ended("F1 2020 closed and its original files were restored."))
     End Sub
 
     Private Sub RunStockDx12(files As SessionFiles, settings As LauncherSettings)
@@ -561,7 +606,9 @@ Public Class VrSession
     ' Until every F1 2020 process has closed. The first rendered window is reported once; a lab run's time limit
     ' closes the game like its window's close button would, and ends it after 15 s if it doesn't close.
     ' controls: the session's controller watch, started with the game and stopped when it has closed.
-    Private Sub WaitForGame(start As ProcessStartInfo, Optional controls As SessionControls = Nothing)
+    ' renderer: the proxy the session placed (file name and SHA-256), checked once the game window exists; Nothing for
+    ' the stock lab session, which places none.
+    Private Sub WaitForGame(start As ProcessStartInfo, Optional controls As SessionControls = Nothing, Optional renderer As (Name As String, Hash As String)? = Nothing)
         Using game = Process.Start(start), watch = controls
             If game Is Nothing Then Throw New IOException("F1 2020 could not start.")
             status.GameProcessId = game.Id
@@ -569,17 +616,30 @@ Public Class VrSession
             Progress("Waiting for the F1 2020 window…", "Running")
             Dim started = Stopwatch.StartNew()
             Dim closeRequested As Stopwatch = Nothing
-            Dim seen = False
+            Dim seen = False, labStopped = False
             Do
                 Thread.Sleep(250)
                 Dim running = InstallContext.GameRunning()
                 seen = seen OrElse running
                 controls?.Tick(started.Elapsed)
+                If Not labStopped AndAlso options.LabStopVrAt.HasValue AndAlso status.StopVrPath <> "" AndAlso started.Elapsed >= options.LabStopVrAt.Value Then
+                    labStopped = True
+                    Dim line = "lab_stop_vr_utc=" & DateTime.UtcNow.ToString("o", Globalization.CultureInfo.InvariantCulture)
+                    Try
+                        SessionRequests.StopVr(status)
+                    Catch ex As IOException
+                        line = "lab_stop_vr=failed " & ex.Message
+                    End Try
+                    File.AppendAllLines(Path.Combine(status.LogFolder, "session.txt"), {line})
+                End If
                 If Not status.GameWindowReady AndAlso running Then
                     Dim window = GameWindow.Find(game.Id)
                     If window <> IntPtr.Zero Then
                         status.GameWindowReady = True : status.WindowClass = GameWindow.WindowClass(window)
-                        Progress("F1 2020 is running. The original files are restored when it closes.", "Running")
+                        ' Whether F1 2020 loaded F12020VR's proxy: antivirus, another mod's DLL or 'prefer system32 images'
+                        ' leave it running flat (renderer-load.json in the session's logs).
+                        If renderer.HasValue Then status.RendererMessage = If(RendererLoad.Diagnose(context, game.Id, status.LogFolder, renderer.Value.Name, renderer.Value.Hash).Message, "")
+                        Progress(If(status.RendererMessage <> "", status.RendererMessage, "F1 2020 is running. The original files are restored when it closes."), "Running")
                     End If
                 End If
                 If Not running AndAlso (seen OrElse started.Elapsed > TimeSpan.FromSeconds(30)) Then Exit Do

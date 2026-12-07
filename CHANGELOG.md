@@ -29,6 +29,8 @@ Graphics
   **Recommend for this PC** from the last 3D session's measured frame rate.
 - **3D render scale**, **3D field of view** (with **Helmet view**), CMAA2 anti-aliasing in 3D, lighter mirrors and
   reflections, and mirrors drawn once per stereo pair.
+- **FPS + GPU usage in the headset** (**Settings → Diagnostics**): a small strip in 3D, below your view or below the
+  HUD, with the frame rate against the headset's refresh rate (amber below 95 %) and the graphics card's load.
 - **Graphics for the monitor**: display mode, resolution, VSync, anti-aliasing and F1 2020's quality options for
   Launch, put back when the game closes.
 - **Skip the intro logos and transition videos**, in VR and with Launch.
@@ -45,12 +47,18 @@ Driving
   write them into F1 2020's own presets and put those back afterwards.
 - **Cockpit steering wheel Follow**: the cockpit wheel and hands turn with your wheel, degree for degree, up to F1
   2020's 180°.
+- **Controller rumble** (**Controls → Driving**): F1 2020's own Xbox controller rumble up to four times stronger (300% by
+  default), and engine and braking rumble made from the game's UDP telemetry, with a pulse at the rev limiter and when a
+  wheel locks. Sessions turn the telemetry on for themselves and keep it on this PC; your own format 2020 telemetry is
+  read and still sent on.
 
 Launcher
 
 - GRID Autosport VR's look: Launcher, Graphics, Controls and Settings tabs, two columns on wide windows, collapsible
   sections, Simple and Advanced views, Modern and Classic appearance.
 - **Settings profiles**, **Restore launcher defaults**, launch progress and the last VR session's performance.
+- **End session** and **Stop VR** while F1 2020 runs: close the game, or turn the headset off and keep playing on the
+  monitor. Closing the launcher during a session leaves its icon in the notification area, with the same two.
 - **Journaled game files**: every file a session changes is recorded first and put back when the game closes, or the
   next time the launcher opens after a crash (**Restore original files** by hand).
 - **Updates from GitHub Releases** with Stable and Experimental rings and **Return to stable**.

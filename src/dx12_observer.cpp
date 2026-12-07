@@ -15,6 +15,7 @@
 #include "research_controllers.h"
 #include "research_game_log.h"
 #include "cockpit_wheel.h"
+#include "rumble.h"
 #include "video_playback.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -138,6 +139,9 @@ void Initialize() {
         }
         // Direct start (direct_start.h): the benchmark start with the player driving, in VR and on the monitor.
         if(directstart::Requested()) directstart::Install(Log);
+        // Controller rumble (rumble.h): the game's rumble stronger, engine and braking rumble from its UDP telemetry, in
+        // VR and on the monitor.
+        if(rumble::Requested()) rumble::Install(Log);
         // Research (research_wheel.h, lab only): the cockpit wheel trace.
         if(researchwheel::Requested()) researchwheel::Install(Log);
         // Research (research_controllers.h, lab only): who controls each car (ProJict 96d8a50c).

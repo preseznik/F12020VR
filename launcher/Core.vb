@@ -189,6 +189,10 @@ Public Class LauncherSettings
     ' "Other OpenXR runtime": a 64-bit OpenXR runtime manifest the player browsed to, for headsets with their own runtime.
     Public Property OtherRuntimeManifest As String = ""
     Public Property DiagnosticLogging As Boolean = False
+    ' Settings > Diagnostics > FPS + GPU usage (GRID Autosport VR's performance display): a small strip in 3D with the
+    ' frame rate against the headset's and the GPU's load, below the view ("follow") or below the HUD's place ("fixed").
+    Public Shared ReadOnly PerformanceDisplays As String() = {"off", "follow", "fixed"}
+    Public Property PerformanceDisplay As String = "off"
     Public Property ExperimentalVrEnabled As Boolean = True
     Public Property VrRenderScale As Integer = 100
     ' The render scales the launcher offers; the headset's own maximum still applies (HeadsetResolution.EffectiveScale).
@@ -213,6 +217,17 @@ Public Class LauncherSettings
     Public Const MaxWheelRotation As Integer = 2520
     Public Property CockpitWheel As String = "game"
     Public Property WheelRotation As Integer = 900
+
+    ' Controls > Driving > Controller rumble (ProJict 782d9df5, DIRT3VR's; RumbleLaunch, src/rumble.h): the strength of
+    ' F1 2020's own Xbox controller rumble, 100-400% in 10% steps (100 = the game's own), and engine and braking rumble
+    ' the game doesn't have, 0-100% in 5% steps (0 = off). On by default; an invalid saved value falls back to its
+    ' default. Controller preferences, so settings profiles keep the local values.
+    Public Const DefaultRumbleStrength As Integer = 300
+    Public Const DefaultRumbleEngine As Integer = 40
+    Public Const DefaultRumbleBraking As Integer = 60
+    Public Property RumbleStrength As Integer = DefaultRumbleStrength
+    Public Property RumbleEngine As Integer = DefaultRumbleEngine
+    Public Property RumbleBraking As Integer = DefaultRumbleBraking
 
     ' F12020VR_WHEEL_ROTATION for the game: the rotation with Follow, "" for the game's own wheel.
     Public Function WheelRotationEnvironment() As String
@@ -421,6 +436,10 @@ Public Class LauncherSettings
         If WheelRotation < MinWheelRotation OrElse WheelRotation > MaxWheelRotation Then
             Throw New IOException("Choose a wheel rotation from " & MinWheelRotation & "° to " & MaxWheelRotation & "°.")
         End If
+        If RumbleStrength < 100 OrElse RumbleStrength > 400 OrElse RumbleStrength Mod 10 <> 0 Then RumbleStrength = DefaultRumbleStrength
+        If Not PerformanceDisplays.Contains(PerformanceDisplay) Then PerformanceDisplay = "off"
+        If RumbleEngine < 0 OrElse RumbleEngine > 100 OrElse RumbleEngine Mod 5 <> 0 Then RumbleEngine = DefaultRumbleEngine
+        If RumbleBraking < 0 OrElse RumbleBraking > 100 OrElse RumbleBraking Mod 5 <> 0 Then RumbleBraking = DefaultRumbleBraking
         If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then
             Throw New IOException("Choose a HUD distance of 0.15-20 m, a size of 10-200 %, sideways -100 to 100 cm and height -100 to 60 cm.")
         End If

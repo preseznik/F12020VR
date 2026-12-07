@@ -24,7 +24,9 @@ Public NotInheritable Class BackgroundHost
         endItem = New ToolStripMenuItem("End session (close F1 2020)", Nothing, Sub() endSession()) With {.Name = "BackgroundEndSession"}
         menu.Items.AddRange({openItem, New ToolStripSeparator(), stopVrItem, endItem})
         AddHandler menu.Opening, Sub() RefreshMenu()
-        icon = New NotifyIcon With {.Icon = owner.Icon, .Text = "F12020VR", .ContextMenuStrip = menu, .Visible = False}
+        ' Its own copy of the window's icon: the window disposes its own when it closes, and Windows' notification area still
+        ' reads the icon while this one is taken down.
+        icon = New NotifyIcon With {.Icon = If(owner.Icon Is Nothing, Nothing, DirectCast(owner.Icon.Clone(), Drawing.Icon)), .Text = "F12020VR", .ContextMenuStrip = menu, .Visible = False}
         AddHandler icon.DoubleClick, Sub() openWindow()
         AddHandler icon.BalloonTipClicked, Sub() openWindow()
     End Sub
@@ -99,8 +101,11 @@ Public NotInheritable Class BackgroundHost
     End Sub
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        _Active = False
         icon.Visible = False
+        Dim image = icon.Icon
         icon.Dispose()
+        image?.Dispose()
         menu.Dispose()
     End Sub
 End Class

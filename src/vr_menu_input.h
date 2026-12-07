@@ -47,6 +47,10 @@ struct Devices { unsigned pads{},wheels{}; bool xinputHooked{}; unsigned padScri
                  bool gamingInputHooked{}; unsigned gamingInputReads{}; };
 // The Toggle VR key (0: none), withheld from the game whenever it is pressed during the session.
 void WithholdToggle(UINT key) noexcept;
+// The game's CM.Windows.Gaming.Input.dll when it is the known build (its SHA-256), loaded from the game folder if the
+// game hasn't yet (its DllMain does nothing else); nullptr otherwise. The seat menu hooks its count and reading, the
+// controller rumble (rumble.h) its vibration. Not from DllMain.
+HMODULE KnownGamingInput() noexcept;
 // Research: posts the game key script's taps that are due (each frame, with the game's window).
 void ResearchGameKeys(HWND window) noexcept;
 Devices Seen() noexcept;

@@ -22,5 +22,7 @@ void Submitted(bool stereo) noexcept;
 void Presented(LONGLONG started) noexcept;
 // Whether the GPU load includes the NVIDIA driver's own reading (NVML found the adapter; known after a second).
 bool DriverLoad() noexcept;
+// The adapter's GPU load in percent as the summary records it (the headset's FPS / GPU strip), -1 while unknown.
+double GpuPercent() noexcept;
 void Stop() noexcept;
 }

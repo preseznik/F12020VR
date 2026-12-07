@@ -64,10 +64,12 @@ public:
     // The HUD target (RENDER_TARGET, drawn by hudredirect) into the overlay image (RENDER_TARGET) when one is given,
     // then cleared to transparent black for the next frame; both stay in RENDER_TARGET.
     bool Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);
-    // The menu panel's picture (premultiplied BGRA rows of width*4 bytes) into the panel image (RENDER_TARGET, where it
+    // A panel's picture (premultiplied BGRA rows of width*4 bytes) into the panel image (RENDER_TARGET, where it
     // stays), through an upload buffer of the image's format (RGBA images get the bytes swapped). pixels: a new
-    // picture, or nullptr to copy the last one into another of the swapchain's images.
-    bool Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height);
+    // picture, or nullptr to copy the last one into another of the swapchain's images. Each PanelSlot keeps its own
+    // upload buffer and picture: the seat menu and the FPS / GPU strip.
+    enum PanelSlot : unsigned { MenuPanel, PerfPanel, PanelSlots };
+    bool Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height,PanelSlot slot=MenuPanel);
     bool WaitIdle() noexcept;
     // The HUD's coverage (a full-screen layer of UI over the 3D scene: a fade, a title card, a menu's dimmed backdrop).
     // Hud() with an image also copies ProbePoints texels of the HUD target (four corners 3 % in, and the centre) into a
@@ -92,13 +94,16 @@ private:
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
     uint64_t signaled_{};
     unsigned slot_{};
-    Microsoft::WRL::ComPtr<ID3D12Resource> panelUpload_;
-    uint8_t* panelMapped_{};
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT panelFootprint_{};
-    uint64_t panelPending_{};
-    UINT panelWidth_{},panelHeight_{};
-    DXGI_FORMAT panelFormat_{};
-    bool panelFilled_{};
+    struct PanelUpload {
+        Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+        uint8_t* mapped{};
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        uint64_t pending{};
+        UINT width{},height{};
+        DXGI_FORMAT format{};
+        bool filled{};
+    };
+    std::array<PanelUpload,PanelSlots> panels_;
     double waitedMs_{};
     Microsoft::WRL::ComPtr<ID3D12Resource> probe_;
     std::array<uint64_t,Slots> probeFence_{}; // the submission whose probe a slot holds, 0 when none

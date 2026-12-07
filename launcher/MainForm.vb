@@ -51,8 +51,11 @@ Partial Public Class MainForm
     Private seatForward As ValueSlider
     Private seatRight As ValueSlider
     Private ReadOnly diagnostics As New CheckBox With {.Name = "DiagnosticLogging", .Text = "Enable diagnostic logging", .AutoSize = True}
+    Private ReadOnly performanceDisplay As New ComboBox With {.Name = "PerformanceDisplay", .AccessibleName = "FPS and GPU usage in the headset", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly desktop As New Button With {.Name = "Launch", .Text = "Launch", .AutoSize = True}
     Private ReadOnly vr As New Button With {.Name = "LaunchVr", .Text = "Launch VR", .AutoSize = True}
+    ' While a VR session runs, beside End session (SessionRequests).
+    Private ReadOnly stopVrButton As New Button With {.Name = "StopVr", .Text = "Stop VR", .AutoSize = True, .Visible = False}
     Private ReadOnly save As New Button With {.Name = "SaveSettings", .Text = "Save settings", .AutoSize = True}
     Private ReadOnly recover As New Button With {.Name = "RestoreOriginalFiles", .Text = "Restore original files", .AutoSize = True}
     Private ReadOnly logs As New Button With {.Name = "OpenLogs", .Text = "Open logs", .AutoSize = True}
@@ -82,10 +85,16 @@ Partial Public Class MainForm
     Private availableUpdate As ReleaseUpdate
     Private ReadOnly headers As New List(Of SectionHeader)
     Private ReadOnly sessionWatch As New System.Windows.Forms.Timer With {.Interval = 1000}
+    ' The notification-area icon while the window is closed during a session (DIRT3VR's), and the pause before F12020VR
+    ' quits after that session so its last message can show.
+    Private ReadOnly background As BackgroundHost
+    Private ReadOnly exitTimer As New System.Windows.Forms.Timer With {.Interval = 6000}
     Private ReadOnly files As SessionFiles
     Private wheelGuard As SettingsWheelGuard
     Private monitor As LaunchProgressMonitor
     Private sessionProcess As Process
+    ' Whether a Normal Launch session's renderer explanation is already shown.
+    Private rendererShown As Boolean
     Private busy As Boolean
     Private collapsedSectionTitles As String
     Private windowReady As Boolean
@@ -150,9 +159,18 @@ Partial Public Class MainForm
         Next
         ApplyCollapsedSections(WindowPreferences.Load(context).CollapsedSections)
         layout.Controls.Add(notice, 0, 3)
-        layout.Controls.Add(New LauncherFooter(desktop, vr, save, recover, logs), 0, 4)
+        layout.Controls.Add(New LauncherFooter(desktop, vr, save, recover, logs, stopVrButton), 0, 4)
         Controls.Add(layout)
         WatchForChanges(tabs)
+        background = New BackgroundHost(Me, AddressOf ShowFromBackground, AddressOf StopVrKeepPlaying, AddressOf EndSession,
+                                        Function() SessionRequests.VrState(RunningStatus()))
+        AddHandler Disposed, Sub()
+                                 exitTimer.Dispose() : background.Dispose()
+                             End Sub
+        AddHandler exitTimer.Tick, Sub()
+                                       exitTimer.Stop()
+                                       If background.Active AndAlso Not SessionActive Then Close()
+                                   End Sub
 
         AddHandler desktop.Click, Sub() Run(Sub()
                                                 ReadSettings()
@@ -164,7 +182,10 @@ Partial Public Class MainForm
                                                     End Using
                                                 End If
                                             End Sub)
-        AddHandler vr.Click, Sub() Run(AddressOf LaunchVr)
+        AddHandler vr.Click, Sub()
+                                 If SessionActive Then EndSession() Else Run(AddressOf LaunchVr)
+                             End Sub
+        AddHandler stopVrButton.Click, Sub() StopVrKeepPlaying()
         AddHandler save.Click, Sub() Run(Sub()
                                              ReadSettings() : settings.Save(context) : RememberSavedSettings()
                                              notice.Text = "Settings saved. Settings profiles were not changed." & controlsTab.Commit()
@@ -624,11 +645,19 @@ Partial Public Class MainForm
         section.Controls.Add(Info("CompatibilityNote", "An OpenXR add-on that stops VR from starting can be turned off for F1 2020 only, when Launch VR offers it; here you see those and can turn them back on."))
     End Sub
 
+    ' Settings > Diagnostics > FPS + GPU usage (GRID Autosport VR's performance display, src/performance_display.h).
+    Public Const PerformanceDisplayHelp As String = "Shows the frame rate the headset gets (pairs of eyes each second, against its refresh rate) and the graphics card's load (its busiest engine, other programs included) on a small strip in 3D, below your view or below the HUD's place. The frame rate turns amber below 95 % of the headset's. N/A means not known yet. Applies to the next VR launch."
+
     Private Sub BuildDiagnostics(body As Control)
         Dim section = LauncherLayout.Section(body, "Diagnostics")
         diagnostics.Checked = settings.DiagnosticLogging
         LauncherLayout.Field(section, "Logging", diagnostics)
         section.Controls.Add(Info("DiagnosticsNote", "Writes the renderer's detailed log into each session's folder (Open logs). Leave it off unless you report a problem."))
+        performanceDisplay.Items.AddRange({"Off", "Below your view", "Below the HUD"})
+        performanceDisplay.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.PerformanceDisplays, settings.PerformanceDisplay))
+        LauncherLayout.StyleChoice(performanceDisplay, Me)
+        LauncherLayout.Field(section, "FPS + GPU usage", performanceDisplay)
+        section.Controls.Add(Info("PerformanceDisplayNote", PerformanceDisplayHelp))
     End Sub
 
     ' Settings > Launcher preferences: Modern interface (GRID Autosport VR's pill switch), applied at once.
@@ -749,6 +778,7 @@ Partial Public Class MainForm
         seatUp.Value = Math.Clamp(value.SeatUpMm \ 5, -limit, limit) : seatForward.Value = Math.Clamp(value.SeatForwardMm \ 5, -limit, limit)
         seatRight.Value = Math.Clamp(value.SeatRightMm \ 5, -limit, limit)
         diagnostics.Checked = value.DiagnosticLogging
+        performanceDisplay.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.PerformanceDisplays, value.PerformanceDisplay))
         modernInterface.Checked = value.ModernInterface
         directStart.Show(value)
         directAssists.Show(value)
@@ -796,6 +826,7 @@ Partial Public Class MainForm
         settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
         settings.VrGraphicsQuality = vrQuality.Values
         settings.DiagnosticLogging = diagnostics.Checked
+        settings.PerformanceDisplay = LauncherSettings.PerformanceDisplays(Math.Max(0, performanceDisplay.SelectedIndex))
         settings.ModernInterface = modernInterface.Checked
         directStart.Read(settings)
         directAssists.Read(settings)
@@ -829,6 +860,53 @@ Partial Public Class MainForm
         desktop.Enabled = valid AndAlso idle AndAlso Not files.Pending
         vr.Enabled = valid AndAlso idle
         recover.Enabled = idle AndAlso files.Pending
+        RefreshSessionButtons()
+    End Sub
+
+    ' The running session's status (SessionRequests), or Nothing when none runs.
+    Private Function RunningStatus() As SessionStatus
+        If Not SessionActive Then Return Nothing
+        Dim current = SessionStatus.Read(SessionStatus.PathFor(context))
+        If current Is Nothing OrElse (sessionProcess IsNot Nothing AndAlso current.ProcessId <> sessionProcess.Id) Then Return Nothing
+        Return If(SessionRequests.Running(current), current, Nothing)
+    End Function
+
+    ' While a session runs, Launch VR is End session, with Stop VR beside it for a VR session (DIRT3VR's footer).
+    Private Sub RefreshSessionButtons()
+        Dim active = SessionActive
+        Dim current = RunningStatus()
+        vr.Text = If(active, "End session", "Launch VR")
+        If active Then vr.Enabled = Not busy AndAlso SessionRequests.CanEnd(current)
+        Dim vrOn = SessionRequests.VrState(current)
+        stopVrButton.Visible = vrOn.HasValue
+        stopVrButton.Enabled = vrOn.GetValueOrDefault() AndAlso Not busy
+        stopVrButton.Text = If(vrOn.HasValue AndAlso Not vrOn.Value, "VR stopped", "Stop VR")
+        tips.SetToolTip(vr, If(active, "Closes F1 2020 as its own window's close button would. Its original files come back once it has closed.", Nothing))
+        tips.SetToolTip(stopVrButton, "Turns the headset off and keeps F1 2020 running on the monitor until it closes.")
+        If background IsNot Nothing AndAlso background.Active Then background.UpdateStatus(If(vrOn.HasValue AndAlso Not vrOn.Value, "VR stopped, F1 2020 runs on the monitor", If(active, "F1 2020 is running", "Idle")))
+    End Sub
+
+    ' Stop VR: the headset turns off and F1 2020 keeps running on the monitor until it closes.
+    Private Sub StopVrKeepPlaying()
+        Run(Sub() notice.Text = SessionRequests.StopVr(RunningStatus()))
+    End Sub
+
+    ' End session (Launch VR's button while a session runs, or the notification-area icon): F1 2020 closes and the session
+    ' process restores the original files.
+    Private Sub EndSession()
+        Run(Sub() notice.Text = SessionRequests.EndSession(RunningStatus()))
+    End Sub
+
+    ' The session ended while the window was in the notification area: quit once the files are back, or show what needs
+    ' attention.
+    Private Sub FinishBackground(failed As Boolean)
+        If IsDisposed OrElse Not background.Active OrElse SessionActive Then Return
+        If BackgroundHost.QuitsAfterSession(files.Pending, failed) Then
+            background.Finish(notice.Text)
+            exitTimer.Start()
+        Else
+            background.Leave()
+        End If
     End Sub
 
     ' Normal Launch with game changes (ProJict 8f2c8569): the same session process as Launch VR, in desktop mode, so the
@@ -844,7 +922,7 @@ Partial Public Class MainForm
         sessionProcess = Process.Start(start)
         If sessionProcess Is Nothing Then Throw New IOException("F1 2020 could not start.")
         monitor = Nothing
-        notice.Text = "F1 2020 is starting with F12020VR's game changes (skipped intro videos). Its original files come back when the game closes."
+        notice.Text = "F1 2020 is starting with F12020VR's game changes. Its original files come back when the game closes."
         sessionWatch.Start()
         RefreshState()
     End Sub
@@ -863,7 +941,9 @@ Partial Public Class MainForm
         sessionProcess = monitor.SessionProcess
         AddHandler monitor.Completed, Sub()
                                           Dim result = monitor.State
-                                          notice.Text = If(result.WindowReady, "F1 2020 is running in a VR session. Its original files come back as soon as the game closes, even if you close this window.", result.Message)
+                                          ' A game that started without F12020VR's proxy says why (RendererLoad) instead.
+                                          Dim renderer = If(result.Status?.RendererMessage, "")
+                                          notice.Text = If(result.WindowReady, If(renderer <> "", renderer, "F1 2020 is running in a VR session. Its original files come back as soon as the game closes, even if you close this window."), result.Message)
                                           RefreshState()
                                       End Sub
         notice.Text = "Starting the VR session…" & wheelNote
@@ -873,19 +953,43 @@ Partial Public Class MainForm
 
     ' Follows the session process to its end, then shows its final report.
     Private Sub WatchSession()
-        If sessionProcess Is Nothing OrElse Not sessionProcess.HasExited Then Return
+        If sessionProcess Is Nothing Then
+            ' A session this window didn't start (F12020VR was opened again while it ran), followed through its lock.
+            If VrSession.Running() Then RefreshSessionButtons() : Return
+            sessionWatch.Stop()
+            Dim ended = SessionStatus.Read(SessionStatus.PathFor(context))
+            If ended IsNot Nothing AndAlso (ended.State = "Ready" OrElse ended.State = "Failed") Then notice.Text = ended.Message
+            AfterSession(ended Is Nothing OrElse ended.State = "Failed")
+            Return
+        End If
+        If Not sessionProcess.HasExited Then
+            ' A Normal Launch session has no progress window: a game that started without F12020VR's proxy says why here.
+            If monitor Is Nothing AndAlso Not rendererShown Then
+                Dim current = SessionStatus.Read(SessionStatus.PathFor(context))
+                If current IsNot Nothing AndAlso current.ProcessId = sessionProcess.Id AndAlso current.RendererMessage <> "" Then notice.Text = current.RendererMessage : rendererShown = True
+            End If
+            RefreshSessionButtons()
+            Return
+        End If
+        rendererShown = False
         sessionWatch.Stop()
         Dim final = SessionStatus.Read(SessionStatus.PathFor(context))
+        Dim failed = True
         If final IsNot Nothing AndAlso final.ProcessId = sessionProcess.Id AndAlso (final.State = "Ready" OrElse final.State = "Failed") Then
-            notice.Text = final.Message
+            notice.Text = final.Message : failed = final.State = "Failed"
         ElseIf monitor Is Nothing OrElse monitor.State Is Nothing OrElse monitor.State.WindowReady Then
             notice.Text = "The VR session stopped without a report. Open logs for details."
         End If
         sessionProcess.Dispose() : sessionProcess = Nothing
+        AfterSession(failed)
+    End Sub
+
+    Private Sub AfterSession(failed As Boolean)
         ImportMenu()
         controlsTab.Reload()
         UpdateLastSession()
         RefreshState()
+        FinishBackground(failed)
     End Sub
 
     ' automatic: when the window opens and an earlier session left files behind.
@@ -959,6 +1063,16 @@ Partial Public Class MainForm
     End Sub
 
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
+        If BackgroundHost.KeepsRunningOnClose(SessionActive, e.CloseReason) Then
+            ' F1 2020 runs with F12020VR's changes: the window goes to the notification area, where End session and Stop VR
+            ' stay at hand, and F12020VR quits once the session has restored the files.
+            e.Cancel = True
+            SaveWindowPreferences()
+            If Not sessionWatch.Enabled Then sessionWatch.Start()
+            background.Enter(If(SessionRequests.VrState(RunningStatus()).GetValueOrDefault(True) = False, "VR stopped, F1 2020 runs on the monitor", "F1 2020 is running"),
+                             "F12020VR restores the original game files when F1 2020 closes, then quits.")
+            Return
+        End If
         MyBase.OnFormClosing(e)
         If e.Cancel Then Return
         SaveWindowPreferences()
@@ -1029,7 +1143,8 @@ Partial Public Class MainForm
 
     Protected Overrides Sub OnFormClosed(e As FormClosedEventArgs)
         lifetime.Cancel() : tips.Dispose()
-        sessionWatch.Stop()
+        sessionWatch.Stop() : exitTimer.Stop()
+        background.Dispose() ' the notification-area icon goes with the window
         monitor?.Dispose()
         ' Only the handle: the session process keeps running and restores the files when the game closes.
         sessionProcess?.Dispose()
@@ -1037,9 +1152,22 @@ Partial Public Class MainForm
         MyBase.OnFormClosed(e)
     End Sub
 
-    ' Brings the window to the front when F12020VR is started again.
+    ' The notification-area icon (for the launcher tests).
+    Public ReadOnly Property NotificationArea As BackgroundHost
+        Get
+            Return background
+        End Get
+    End Property
+
+    ' Brings the window to the front when F12020VR is started again, or back from the notification area.
     Public Sub ShowFromBackground()
         If IsDisposed Then Return
+        exitTimer.Stop()
+        If background.Active Then
+            background.Leave()
+            RefreshState()
+            Return
+        End If
         Show()
         If WindowState = FormWindowState.Minimized Then WindowState = FormWindowState.Normal
         Activate()
