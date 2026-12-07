@@ -351,6 +351,15 @@ Public Class LauncherSettings
     Public Property DirectCamera As String = "cockpit"
     ' After the finish: F1 2020 quits (False), or starts the same session again (True).
     Public Property DirectRepeat As Boolean
+    ' Launcher > Difficulty and assists for the direct start (DirectAssists.vb): -1 and "game" keep F1 2020's own.
+    Public Property DirectAiLevel As Integer = -1
+    Public Property DirectGearbox As String = "game"
+    Public Property DirectBrakingAssist As String = "game"
+    Public Property DirectAbs As String = "game"
+    Public Property DirectTractionControl As String = "game"
+    Public Property DirectRacingLine As String = "game"
+    Public Property DirectDamage As String = "game"
+    Public Property DirectFlashbacks As String = "game"
     ' Graphics > Performance (3D sessions, off by default: each trades looks for frame rate).
     ' The game's own cheaper modes for the car's reflection cube, its environment map and the mirrors (journaled).
     Public Property LighterReflections As Boolean
@@ -428,6 +437,7 @@ Public Class LauncherSettings
         If toggleKey <> "" Then Throw New IOException(toggleKey)
         If ToggleVrKey = 0 Then ToggleVrModifiers = 0
         DirectStart.Validate(Me)
+        DirectAssists.Validate(Me)
         DesktopGraphics.Validate(Me)
         VrGraphicsQuality = GraphicsCatalog.Current.Normalize(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         If VrFieldOfView < MinimumFieldOfView(VrHelmetView) OrElse VrFieldOfView > 100 Then

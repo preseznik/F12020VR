@@ -1,10 +1,57 @@
 # Changelog
 
-## 0.0.1 (unreleased)
+## Unreleased
 
-- Bootstrapped from DiRT3VR: the launcher checks for the supported F1 2020 (Steam build 6711724,
-  DirectX 11) and starts the unmodified game. No VR yet.
-- Launcher: game folder, VR runtime choice (64-bit OpenXR runtimes) with a runtime check, diagnostic
-  logging, collapsible sections that remember their state.
-- Native: an x64 pass-through `d3d11.dll` with diagnostics for the supported executable only; it loads
-  into F1 2020 and changes nothing in the game.
+## 0.0.1 — first Experimental release (not yet released)
+
+VR
+
+- **Head-tracked 3D in races** on F1 2020's DirectX 12 version, through F12020VR's `dxgi.dll` in the game folder
+  for the session only. The game renders one eye per frame at the headset's per-eye resolution times the 3D render
+  scale; shadows are kept per eye. 64-bit OpenXR runtimes: VDXR, SteamVR, the system default or another
+  runtime's `.json` (Browse…).
+- **Menus, loading screens, videos and the pause menu on a flat screen** in front of you; the cockpit and T-cam are
+  3D, and the nose and chase cameras and replays' TV cameras are 3D or flat as you choose (**Launcher → Session → 3D
+  views**). The **Toggle VR** key (F12) switches between 3D and the flat screen at any time.
+- **Recentering** with F11 or a controller, wheel or button-box button, with a level horizon.
+- **The HUD on its own panel** in 3D, placed by distance, size, height and sideways offset.
+- **Seat and HUD menu in the headset** (Tab or the left-stick click): keyboard, Xbox controller and wheel buttons.
+- **Steady camera**: F1 2020's own G-force, kerb and bump camera movement is off in VR, where your head moves the
+  view.
+- **Background play**: the game keeps running, reading wheels and controllers and sending force feedback, when its
+  window isn't in front.
+- **OpenXR add-ons** that stop VR from starting are named at Launch VR and in the headset check, with **Disable and
+  retry** for F1 2020 only; remembered choices can be turned back on under **Settings → VR compatibility**.
+
+Graphics
+
+- **VR presets** from VR Ultra to VR Potato and each of F1 2020's own graphics options for VR sessions only, with
+  **Recommend for this PC** from the last 3D session's measured frame rate.
+- **3D render scale**, **3D field of view** (with **Helmet view**), CMAA2 anti-aliasing in 3D, lighter mirrors and
+  reflections, and mirrors drawn once per stereo pair.
+- **Graphics for the monitor**: display mode, resolution, VSync, anti-aliasing and F1 2020's quality options for
+  Launch, put back when the game closes.
+- **Skip the intro logos and transition videos**, in VR and with Launch.
+
+Driving
+
+- **Practice and Race straight from the launcher** (**Launcher → Session**): track, weather, car, laps, opponents,
+  grid position and the camera from the start, through F1 2020's own benchmark start with the car left to you. The
+  results and screenshots the benchmark saves are removed afterwards.
+- **Difficulty and assists** for Practice and Race: AI difficulty, gearbox, braking assist, ABS, traction control,
+  racing line, damage and flashbacks, for the session only; your F1 2020 profile is never written.
+- **Driving controls in the launcher** (**Controls → Driving**): bindings for keys, controllers, wheels, pedals and
+  shifters, a binding wizard, presets, calibration, F1 2020's force feedback values per wheel and live input. Sessions
+  write them into F1 2020's own presets and put those back afterwards.
+- **Cockpit steering wheel Follow**: the cockpit wheel and hands turn with your wheel, degree for degree, up to F1
+  2020's 180°.
+
+Launcher
+
+- GRID Autosport VR's look: Launcher, Graphics, Controls and Settings tabs, two columns on wide windows, collapsible
+  sections, Simple and Advanced views, Modern and Classic appearance.
+- **Settings profiles**, **Restore launcher defaults**, launch progress and the last VR session's performance.
+- **Journaled game files**: every file a session changes is recorded first and put back when the game closes, or the
+  next time the launcher opens after a crash (**Restore original files** by hand).
+- **Updates from GitHub Releases** with Stable and Experimental rings and **Return to stable**.
+- **Help**: a topic per subject and an **Instructions** link on each tab.

@@ -133,6 +133,9 @@ Public Class VrSessionOptions
     Public Property LabCapture As Boolean
     ' Lab runs: the game pauses when it loses focus, as without F12020VR (a background lab race then opens the pause menu).
     Public Property NoBackgroundPlay As Boolean
+    ' Launch VR in the window (--confirm-addons): an OpenXR add-on that stops the headset check is named in the VR
+    ' compatibility question (Disable and retry). A launch from a shell reports it instead.
+    Public Property ConfirmAddOns As Boolean
     ' Lab runs: the session asks the renderer to recenter this long after the game started, as a bound controller or
     ' wheel button would (--lab-recenter-at; launcher/SessionControls.vb).
     Public Property LabRecenterAt As TimeSpan?
@@ -165,6 +168,8 @@ Public Class VrSessionOptions
     Public Property BenchmarkHardwareSettings As Boolean = True
     ' Lab runs: Launcher > Session's launch mode for this session only ("normal", "practice", "race"; "" = the saved one).
     Public Property LaunchMode As String = ""
+    ' Lab runs: Launcher > Difficulty and assists for this session only (DirectAssists.Apply; "" = the saved ones).
+    Public Property Assists As String = ""
     Public Property BenchmarkDriver As String = "sebastian_vettel"
     Public Property BenchmarkGridSlot As Integer = 10
     Public Property BenchmarkRepeat As Boolean = True
@@ -257,6 +262,18 @@ Public Class VrSession
         Report(state, message)
     End Sub
 
+    ' The VR compatibility question for Launch VR, shown by this process in front of the launcher window (which lets it
+    ' take the foreground); the launch progress says what it waits for.
+    Private Function AskAboutAddOns(request As VrLayerRecoveryRequest, settings As LauncherSettings) As VrLayerRecoveryChoice
+        Progress("An OpenXR add-on stops VR from starting. Answer the VR compatibility question to continue…", "Checking")
+        Dim choice = VrLayerRecoveryForm.ConfirmFromSession(request, settings.ModernInterface, AddOnQuestion)
+        If choice IsNot Nothing AndAlso choice.Retry Then Progress("Checking the headset again with the add-on turned off…", "Checking")
+        Return choice
+    End Function
+
+    ' The tests answer the question instead of the dialog.
+    Public Shared Property AddOnQuestion As Func(Of VrLayerRecoveryRequest, VrLayerRecoveryChoice)
+
     Public Sub Run()
         Exclusive(AddressOf RunLocked)
     End Sub
@@ -274,6 +291,7 @@ Public Class VrSession
             ' What the in-game menu saved last time (the launcher window takes it in too when it sees a session end).
             If settings.ImportMenuFiles(context) Then settings.Save(context)
             If options.LaunchMode <> "" Then settings.LaunchMode = options.LaunchMode
+            If options.Assists <> "" Then DirectAssists.Apply(settings, options.Assists)
             If options.LabDx12 Then
                 RunStockDx12(files, settings)
                 Return
@@ -299,9 +317,13 @@ Public Class VrSession
             If options.SharedOncePerPair Then settings.SharedOncePerPair = True
             settings.Validate()
             Dim runtime = VrRuntime.Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
-            Dim layers = VrLayerPreferences.Load(context).Bypasses
             Progress("Checking " & runtime.Name & " and the headset…", "Checking")
-            Dim headset = VrRuntime.ReadHeadsetAsync(context, settings, selectedRuntime:=runtime, layers:=layers).GetAwaiter().GetResult()
+            ' OpenXR add-ons (ReShade, OBS Mirror): the remembered ones stay off while their registration is unchanged, and
+            ' one that stops the check is turned off for F1 2020 only with the player's approval (DIRT3VR's preflight).
+            Dim confirm As Func(Of VrLayerRecoveryRequest, VrLayerRecoveryChoice) = Nothing
+            If options.ConfirmAddOns Then confirm = Function(request) AskAboutAddOns(request, settings)
+            Dim preflight = VrLayerPreflight.ReadHeadsetAsync(context, Function(bypasses) VrRuntime.ReadHeadsetAsync(context, settings, selectedRuntime:=runtime, layers:=bypasses), confirm).GetAwaiter().GetResult()
+            Dim headset = preflight.Headset, layers = preflight.Bypasses
             ' Stereo copies each eye's game frame 1:1 into the headset (D3D12 copies don't scale), so the game renders at the
             ' headset's per-eye size times the render scale, cropped by the 3D field of view (the eyes' views are cropped to
             ' match). The virtual screen keeps the chosen window size.
@@ -317,7 +339,7 @@ Public Class VrSession
             File.WriteAllLines(Path.Combine(logFolder, "session.txt"), {
                 "launcher=" & BuildInfo.Version & " " & BuildInfo.Channel, "game=" & context.GameRoot, "runtime=" & runtime.Mode & " " & runtime.ManifestPath,
                 "headset=" & headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()).Replace(Environment.NewLine, " "), "proxy=" & payload & " " & proxyHash,
-                "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)),
+                "window=" & settings.VrWindowWidth & "x" & settings.VrWindowHeight, "scene=" & scene.Width & "x" & scene.Height, "disabled_api_layers=" & String.Join(",", layers.Select(Function(l) l.LayerName)), "api_layer_warning=" & preflight.Warning,
                 "research=" & String.Join(" ", options.ResearchEnvironment.Select(Function(p) p.Key & "=" & p.Value)), "stop_after_s=" & If(options.StopAfter.HasValue, CInt(options.StopAfter.Value.TotalSeconds).ToString(), ""),
                 "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "cockpit_wheel=" & settings.CockpitWheel & If(settings.CockpitWheel = "follow", " " & settings.WheelRotation, ""), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
@@ -332,7 +354,8 @@ Public Class VrSession
             Dim resultsBefore = DirectStart.ResultFiles(context)
             Dim startedUtc = DateTime.UtcNow
             File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"direct_start=" & If(direct, settings.LaunchMode & " " & settings.DirectTrack & " " & settings.DirectWeather & " " & settings.DirectDriver &
-                                                                                            " laps=" & settings.DirectLaps & " cars=" & DirectStart.Grid(settings).Cars & " grid=" & DirectStart.Grid(settings).Slot & " camera=" & settings.DirectCamera & If(settings.DirectRepeat, " repeat", " once"), "")})
+                                                                                            " laps=" & settings.DirectLaps & " cars=" & DirectStart.Grid(settings).Cars & " grid=" & DirectStart.Grid(settings).Slot & " camera=" & settings.DirectCamera & If(settings.DirectRepeat, " repeat", " once"), ""),
+                                                                                     "direct_assists=" & If(direct, DirectAssists.Environment(settings), "")})
             ' VR runs the DX12 executable with dxgi.dll; research sessions keep the DX11 one, whose RVAs the research uses.
             Dim proxyName = Package.ProxyName(payload)
             Dim presets = DrivingPresets(benchmark IsNot Nothing, logFolder)
@@ -371,6 +394,7 @@ Public Class VrSession
             If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
             ' The direct start: the benchmark's followed car stays the player's (src/direct_start.h).
             If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
+            DirectAssists.Configure(start, settings, direct)
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
@@ -492,6 +516,7 @@ Public Class VrSession
         start.Environment("F12020VR_LOG_DIR") = status.LogFolder
         If benchmark IsNot Nothing Then start.ArgumentList.Add("-benchmark") : start.ArgumentList.Add(SessionFiles.LabFileName)
         If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
+        DirectAssists.Configure(start, settings, direct)
         For Each pair In options.ResearchEnvironment
             start.Environment(pair.Key) = pair.Value
         Next

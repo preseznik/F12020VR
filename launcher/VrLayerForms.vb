@@ -27,7 +27,7 @@ Public NotInheritable Class VrLayerRecoveryForm
         layout.Controls.Add(New Label With {.Text = "Turn it off for F1 2020 and try again? Other apps keep using it, and nothing is uninstalled.", .AutoSize = True, .MaximumSize = New Size(560, 0)})
         remember.Margin = New Padding(3, 12, 3, 6)
         layout.Controls.Add(remember)
-        layout.Controls.Add(New Label With {.Text = "You can turn remembered add-ons back on in Settings → VR runtime → OpenXR add-ons.", .AutoSize = True, .MaximumSize = New Size(560, 0)})
+        layout.Controls.Add(New Label With {.Text = "You can turn remembered add-ons back on in Settings → VR compatibility → OpenXR add-ons…", .AutoSize = True, .MaximumSize = New Size(560, 0)})
         Dim details As New TextBox With {.Name = "LayerFailureDetails", .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False, .Width = 560, .Height = 150, .Visible = False, .Text = request.Report}
         layout.Controls.Add(details)
         Dim buttons As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.RightToLeft, .Dock = DockStyle.Fill, .Margin = New Padding(0, 16, 0, 0)}
@@ -44,10 +44,36 @@ Public NotInheritable Class VrLayerRecoveryForm
         AcceptButton = cancel : CancelButton = cancel
     End Sub
 
+    ' owner Nothing: the session process asks for Launch VR (VrSession.AskAboutAddOns), in front of the launcher window.
     Public Shared Function Confirm(request As VrLayerRecoveryRequest, owner As IWin32Window) As VrLayerRecoveryChoice
         Using dialog As New VrLayerRecoveryForm(request)
+            If owner Is Nothing Then dialog.StartPosition = FormStartPosition.CenterScreen : dialog.TopMost = True
             Return New VrLayerRecoveryChoice With {.Retry = dialog.ShowDialog(owner) = DialogResult.OK, .Remember = dialog.RememberChoice}
         End Using
+    End Function
+
+    ' Answers for the session process, which has no message loop of its own: the question on an STA thread of its own,
+    ' with the launcher's look. ask replaces the dialog in the tests.
+    Public Shared Function ConfirmFromSession(request As VrLayerRecoveryRequest, modern As Boolean, Optional ask As Func(Of VrLayerRecoveryRequest, VrLayerRecoveryChoice) = Nothing) As VrLayerRecoveryChoice
+        Dim choice As VrLayerRecoveryChoice = Nothing, failure As Exception = Nothing
+        Dim asker As New Threading.Thread(Sub()
+                                              Try
+                                                  If ask IsNot Nothing Then
+                                                      choice = ask(request)
+                                                  Else
+                                                      Application.SetHighDpiMode(HighDpiMode.PerMonitorV2)
+                                                      Application.EnableVisualStyles()
+                                                      LauncherAppearance.Modern = modern
+                                                      choice = Confirm(request, Nothing)
+                                                  End If
+                                              Catch ex As Exception
+                                                  failure = ex
+                                              End Try
+                                          End Sub) With {.IsBackground = True, .Name = "VR compatibility question"}
+        asker.SetApartmentState(Threading.ApartmentState.STA)
+        asker.Start() : asker.Join()
+        If failure IsNot Nothing Then Throw New IOException("The VR compatibility question could not be shown: " & failure.Message, failure)
+        Return choice
     End Function
 End Class
 

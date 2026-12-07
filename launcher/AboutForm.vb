@@ -30,23 +30,72 @@ Public Class AboutForm
     Private checkGeneration As Integer
     Private restoringPreference As Boolean
 
+    ' The instructions, one topic per subject (DIRT3VR's layout); each tab's Instructions link opens its own topic.
+    Public Const HelpStart As String = "Getting started", HelpVr As String = "Playing in VR", HelpDirect As String = "Practice and Race",
+                 HelpAssists As String = "Difficulty and assists", HelpGraphics As String = "VR graphics and performance", HelpDesktop As String = "Graphics on the monitor",
+                 HelpHud As String = "HUD and seat", HelpControls As String = "Recentering and Toggle VR",
+                 HelpDriving As String = "Driving controls", HelpRuntime As String = "VR runtime and add-ons",
+                 HelpProfiles As String = "Settings profiles and defaults", HelpUpdates As String = "Updates", HelpFiles As String = "Restoring files",
+                 HelpLogs As String = "Logs and problems"
+
+    Private Shared Function Paragraphs(ParamArray parts As String()) As String
+        Return String.Join(Environment.NewLine & Environment.NewLine, parts)
+    End Function
+
     Public Shared ReadOnly Topics As IReadOnlyList(Of HelpTopic) = {
-        New HelpTopic("Getting started", "F12020VR runs the Steam version of F1 2020 (DirectX 12) with VR support. Keep the launcher in the F12020VR folder that Setup created inside the F1 2020 folder." & Environment.NewLine & Environment.NewLine &
-            "Launch starts the unmodified game. Launch VR checks your VR runtime and headset, puts F12020VR's files in place for this one session, starts F1 2020 in a window and restores the original files as soon as the game closes."),
+        New HelpTopic(HelpStart, Paragraphs(
+            "F12020VR plays the Steam version of F1 2020 in VR: races in head-tracked 3D, menus on a flat screen in front of you. It runs the game's DirectX 12 version and changes game files only while a session runs. Keep the launcher in the F12020VR folder that Setup made inside the F1 2020 folder.",
+            "Start your headset's software first (Virtual Desktop for VDXR, or SteamVR with the headset connected), then choose Launch VR. F12020VR checks the runtime and the headset, puts its files in place for this session, starts F1 2020 in a window and puts the original files back when the game closes. Launch starts F1 2020 on the monitor, with the choices under Graphics > Desktop and Launcher > Session.",
+            "Save settings keeps the current choices for next time, as Launch and Launch VR do. The Instructions link on each tab opens its topic here, and F1 opens this window.")),
         MainForm.ViewsTopic(),
-        New HelpTopic("What this build does", "This is an Experimental build. F12020VR runs F1 2020's DirectX 12 version, which loads races with current NVIDIA drivers. Launch VR shows the race in head-tracked 3D: the game renders one eye per frame at your headset's resolution times the 3D render scale. Menus and loading screens appear on a flat screen in front of you; the recenter key (F11 unless you change it on the Controls tab) centres the view. The game keeps running when its window is not in focus." & Environment.NewLine & Environment.NewLine &
-            "Known limits: the HUD is drawn flat in both eyes, and a high render scale costs frame rate. Use the game's keyboard, controller or wheel as usual."),
-        New HelpTopic("Settings profiles and defaults", "Settings > Settings profiles keeps named presets of your 3D, graphics and quality, VR screen, recenter and Toggle VR key, startup, appearance and logging choices for this installation. Save as new profile and Overwrite profile store the current controls in a profile without saving the launcher's settings; Load copies a profile into the controls and asks before replacing unsaved changes. Import adds a profile file without loading it, and Export writes the selected one. Your seat, HUD placement, controller buttons, game saves and local paths are never in a profile." & Environment.NewLine & Environment.NewLine &
-            "Settings > Launcher preferences > Restore launcher defaults puts every launcher choice back to its default; the VR runtime locations and your seat position are kept. Like loading a profile, it changes only the controls: nothing is saved until Save settings or Launch VR."),
-        New HelpTopic("Updates", "F12020VR checks GitHub Releases when it opens and shows Update available when there is a newer version; Help / About downloads it, checks it against GitHub's checksum and runs Setup." & Environment.NewLine & Environment.NewLine &
-            "F12020VR starts in the Experimental ring: Experimental builds receive Experimental releases (Include experimental releases). Stable builds receive only Stable ones. Return to stable installs the newest Stable release after backing up your launcher preferences."),
-        New HelpTopic("Restoring files", "During a VR session F12020VR changes two files: it places its dxgi.dll in the F1 2020 folder and switches the game to a window in hardware_settings_config.xml (in 3D also at the headset's resolution, with anti-aliasing, motion blur and dynamic resolution off). Both are recorded before they change." & Environment.NewLine & Environment.NewLine &
-            "When the game closes they are put back. If the PC or the launcher stopped during a session, the launcher restores them the next time it opens, or choose Restore original files. Settings you changed in the game during the session are kept."),
-        New HelpTopic("Logs", "Open logs shows one folder per VR session: session.txt (runtime, headset, window size) and, with diagnostic logging on, the renderer's native log. Include the session's folder when you report a problem.")}
+        New HelpTopic(HelpVr, Paragraphs(
+            "In 3D F1 2020 renders one eye per frame at your headset's per-eye resolution times the 3D render scale, so each headset frame is two game frames. The cockpit and T-cam are always 3D; the nose and chase cameras and replays' TV cameras are 3D when their boxes under Launcher > Session > 3D views are on. Intro videos, menus, loading screens and the pause menu stay on the flat screen in front of you.",
+            "Sit as you drive and press the recenter key (F11 unless you change it under Controls > VR) to centre the view. The Toggle VR key (F12) switches between 3D and the flat screen at any time. F1 2020's own camera movement with G-forces, kerbs and bumps is off in VR (Graphics > VR rendering > Camera), as your head moves the view.",
+            "The game keeps running, reading your wheel and controllers and sending force feedback, when its window isn't in focus, so clicking another window doesn't pause the race. The HUD has its own panel (see " & HelpHud & ").",
+            "Known limits: F1 2020's TAA, DLSS, checkerboard rendering and FidelityFX need the previous frame, which in 3D is the other eye's, so 3D sessions use CMAA2 or no anti-aliasing. A high render scale costs frame rate.")),
+        New HelpTopic(HelpDirect, Paragraphs(
+            "Launcher > Session > Launch mode chooses what Launch and Launch VR start. Normal opens F1 2020's menus for careers, Grand Prix, Time Trial and multiplayer. Practice puts you on the track alone; Race puts you on the grid with the chosen number of opponents, from the chosen grid position. Choose the track, weather, car (driver and team), laps, camera, and whether F1 2020 quits after the finish or starts the same session again.",
+            "Both go through F1 2020's own benchmark start with the car left to you: it has its default setup, Controls > Driving's bindings apply (F1 2020's own for actions you didn't bind), and the other cars are the game's AI. The camera you chose is set before the start lights. The results and screenshots that the benchmark start saves are removed afterwards; careers and saves are untouched.",
+            "AI difficulty and assists for these starts are under Launcher > Difficulty and assists (see " & HelpAssists & ").")),
+        New HelpTopic(HelpAssists, Paragraphs(
+            "Launcher > Difficulty and assists sets F1 2020's AI difficulty (0 easiest to 110 hardest), gearbox (automatic, manual with suggested gear, or manual), braking assist, ABS, traction control, racing line, damage and flashbacks for Practice and Race. Game setting keeps what you chose in F1 2020 under Settings > Gameplay and Assists.",
+            "The choices apply to the launched session only: F12020VR answers the game's own reads of these settings while it runs and never writes them into your F1 2020 profile, so careers and Grand Prix keep your settings. As in F1 2020, ABS can only be off with braking assist off, so choosing one adjusts the other. Normal launches use the game's settings; change those in its menus.")),
+        New HelpTopic(HelpGraphics, Paragraphs(
+            "Graphics > Graphics preset picks F12020VR's VR presets, from VR Ultra to VR Potato. Recommend for this PC tunes them from your last 3D session's measured frame rate, and can be undone. Quality settings lists each of F1 2020's own options for VR sessions; Game setting keeps the game's.",
+            "VR rendering: the 3D render scale multiplies the headset's per-eye resolution (Settings > Headset check shows the result). A 3D field of view below 100 % trims the edges of each eye's view so the game renders fewer pixels; Helmet view trims only the top and bottom. Anti-aliasing in 3D is CMAA2, F1 2020's edge smoothing within one frame, or off. Reflections lightens the mirrors and car reflections, and Shared work draws them once per stereo pair.",
+            "VR screen sets the size of the flat screen's game window. All of these are for VR sessions only; your F1 2020 settings come back when the game closes.")),
+        New HelpTopic(HelpDesktop, Paragraphs(
+            "Graphics > Desktop and Desktop quality are for Launch on the monitor: display mode, resolution, VSync, anti-aliasing and F1 2020's own quality options. F1 2020 starts with them instead of its own graphics settings, which come back when the game closes. Game setting keeps what you set in the game.",
+            "When nothing needs changing (every choice on Game setting, Normal launch mode, intro videos kept and no driving controls for Normal launches), Launch starts the unmodified game.")),
+        New HelpTopic(HelpHud, Paragraphs(
+            "In 3D the game's HUD is on its own panel. Graphics > VR HUD places it: Placement, Distance, Size (at 100 % it is as wide as it is far away, so it keeps its size at any distance), Height and Sideways. Controls > Seat moves your head in the car (Height, Forward, Sideways) from where you recentered.",
+            "In 3D, Tab or the left-stick click opens the seat and HUD menu in the headset: the arrows or the D-pad move the seat (with Shift or X held: sideways), H or Y goes to the next page and Enter or A saves. A wheel or button box can work it too: bind its buttons under Controls > Seat > Seat and HUD menu, or on the menu's Wheel page in the headset. What you save in the headset shows in the launcher after the session.")),
+        New HelpTopic(HelpControls, Paragraphs(
+            "Controls > VR: the recenter key (F11 by default) turns the view to face forward from where you sit and keeps the horizon level, unless you turn that off for a headset that sits tilted. A controller, wheel or button-box button can recenter too: F12020VR reads it without taking it over, and F1 2020 still receives the button, so pick one the game doesn't use.",
+            "The Toggle VR key (F12 by default, or None) switches a 3D session to the flat screen with F1 2020's own view, and back: for a view that looks wrong or uncomfortable.")),
+        New HelpTopic(HelpDriving, Paragraphs(
+            "Controls > Driving binds keys, controller, wheel, pedal and shifter inputs, calibrates them and sets each wheel's force feedback, instead of F1 2020's menus. Live input shows your devices as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble and force feedback.",
+            "Sessions write your bindings into F1 2020's own preset for each device and put the preset back afterwards; actions you don't bind keep F1 2020's. Practice and Race always use them, Normal launches when you choose.",
+            "Cockpit steering wheel: F1 2020 turns the wheel in the cockpit 180° each way at full steering, whatever your wheel's rotation. Follow turns the wheel and the driver's hands with yours, degree for degree, up to 180°: set Your wheel's rotation to the lock-to-lock rotation in your wheel's driver software.")),
+        New HelpTopic(HelpRuntime, Paragraphs(
+            "Settings > Paths and runtime chooses the OpenXR runtime: the system default (the one your headset software made active), VDXR (Virtual Desktop), SteamVR or Other. F12020VR needs a 64-bit runtime. For Other, or when VDXR or SteamVR isn't found, use Browse… to choose the runtime's .json file. Settings > Headset check starts the runtime briefly, without the game, and shows the headset and the per-eye resolution 3D renders at.",
+            "Some OpenXR add-ons (API layers such as overlays, toolkits or ReShade) can stop VR from starting. Launch VR and the headset check then name the add-on and offer Disable and retry: it is turned off for F1 2020 only, other apps keep using it and nothing is uninstalled. Remember keeps that choice; Settings > VR compatibility > OpenXR add-ons… turns remembered add-ons back on, and F12020VR asks again when an add-on's registration changes.")),
+        New HelpTopic(HelpProfiles, Paragraphs(
+            "Settings > Settings profiles keeps named presets of your 3D, graphics and quality, direct start, difficulty and assists, VR screen, recenter and Toggle VR key, startup, appearance and logging choices for this installation. Save as new profile and Overwrite profile store the current controls in a profile without saving the launcher's settings; Load copies a profile into the controls and asks before replacing unsaved changes. Import adds a profile file without loading it, and Export writes the selected one. Your seat, HUD placement, controller buttons, game saves and local paths are never in a profile.",
+            "Settings > Launcher preferences > Restore launcher defaults puts every launcher choice back to its default; the VR runtime locations and your seat position are kept. Like loading a profile, it changes only the controls: nothing is saved until Save settings or Launch VR.")),
+        New HelpTopic(HelpUpdates, Paragraphs(
+            "F12020VR checks GitHub Releases when it opens and shows Update available when there is a newer version; Help / About downloads it, checks it against GitHub's checksum and runs Setup.",
+            "F12020VR starts in the Experimental ring: Experimental builds receive Experimental releases (Include experimental releases). Stable builds receive only Stable ones. Return to stable installs the newest Stable release after backing up your launcher preferences.")),
+        New HelpTopic(HelpFiles, Paragraphs(
+            "A session changes only the game files it needs, each recorded before it changes: F12020VR's renderer (dxgi.dll) in the F1 2020 folder; hardware_settings_config.xml in Documents\My Games\F1 2020\hardwaresettings (the window, and the VR or monitor graphics choices); F1 2020's controller presets in its actionmaps folder, when Controls > Driving applies; and for Practice and Race the benchmark file in its benchmark folder.",
+            "When the game closes they are put back, and the results and screenshots a Practice or Race start saved are removed. If the PC or the launcher stopped during a session, the launcher restores the files the next time it opens, or choose Restore original files. Settings you change in the game during a session are kept. F12020VR never writes your F1 2020 profile, careers or saves.")),
+        New HelpTopic(HelpLogs, Paragraphs(
+            "Open logs shows one folder per session: session.txt (runtime, headset, window size, the direct start and assists) and, with Settings > Diagnostics > Logging on, the renderer's detailed log. Include the session's folder when you report a problem.",
+            "If VR doesn't start, Settings > Headset check tests the runtime and headset without the game. If the game closed unexpectedly, the launcher says so and restores the files; Graphics > Graphics preset shows how the last 3D session performed."))}
 
     Public Sub New(value As InstallContext, Optional knownUpdate As ReleaseUpdate = Nothing, Optional updateClient As HttpClient = Nothing,
                    Optional blocker As Func(Of String) = Nothing, Optional installerStarter As Action(Of ProcessStartInfo) = Nothing,
-                   Optional rollbackConfirmation As Func(Of ReleaseUpdate, Boolean) = Nothing)
+                   Optional rollbackConfirmation As Func(Of ReleaseUpdate, Boolean) = Nothing, Optional initialTopic As String = Nothing)
         context = value
         ownsClient = updateClient Is Nothing
         client = If(updateClient, UpdateService.CreateClient())
@@ -56,7 +105,7 @@ Public Class AboutForm
             Function(target) MessageBox.Show(Me, "Installed: " & BuildInfo.Version & " (Experimental)" & vbCrLf & "Stable: " & target.Version.Text & vbCrLf & vbCrLf &
                 "Install the stable release? Your launcher preferences are backed up first and experimental updates are turned off.",
                 "Return to stable", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) = DialogResult.OK))
-        instructions = New InstructionsView(Topics, "Getting started")
+        instructions = New InstructionsView(Topics, If(initialTopic, HelpStart))
         Text = "F12020VR — Help / About"
         Icon = LauncherArt.AppIcon()
         Font = New Font("Segoe UI", 10)
@@ -67,6 +116,7 @@ Public Class AboutForm
         Dim aboutPage As New TabPage("About") With {.UseVisualStyleBackColor = False, .BackColor = BackColor, .AutoScroll = True}
         Dim instructionsPage As New TabPage("Instructions") With {.UseVisualStyleBackColor = False, .BackColor = BackColor, .Padding = New Padding(16)}
         helpTabs.TabPages.AddRange({aboutPage, instructionsPage})
+        If initialTopic IsNot Nothing Then helpTabs.SelectedIndex = 1 ' A tab's Instructions link.
         instructions.Dock = DockStyle.Fill
         instructionsPage.Controls.Add(instructions)
         Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .Padding = New Padding(20), .ColumnCount = 2}
@@ -286,7 +336,7 @@ Public Class AboutForm
         panel.Controls.Add(button)
     End Sub
 
-    Public Sub ShowInstructions(Optional topic As String = "Getting started")
+    Public Sub ShowInstructions(Optional topic As String = HelpStart)
         helpTabs.SelectedIndex = 1
         instructions.ShowTopic(topic)
     End Sub

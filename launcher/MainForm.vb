@@ -13,6 +13,10 @@ Partial Public Class MainForm
     Private ReadOnly notice As New SelectableStatusText With {.Name = "Notice", .Dock = DockStyle.Fill}
     Private ReadOnly runtimeChoice As New ComboBox With {.Name = "RuntimeMode", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 320}
     Private ReadOnly runtimeCheck As New Button With {.Name = "CheckRuntime", .Text = "Check runtime and headset", .AutoSize = True}
+    ' Settings > Paths and runtime: the chosen runtime's .json (VDXR's and SteamVR's are found on their own).
+    Private ReadOnly runtimeFile As New Label With {.Name = "RuntimeFile", .AutoSize = True, .UseMnemonic = False, .Margin = New Padding(0, 6, 8, 0)}
+    Private ReadOnly runtimeBrowse As New Button With {.Name = "BrowseRuntime", .Text = "Browse…", .AutoSize = True}
+    Private steamManifest As String = "", vdxrManifest As String = "", otherManifest As String = ""
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving", .AutoSize = True}
     Private ReadOnly vr3dCarViews As New CheckBox With {.Name = "Vr3dCarViews", .Text = "Also in the nose and chase cameras", .AutoSize = True}
@@ -68,6 +72,7 @@ Partial Public Class MainForm
     Private desktopQuality As QualityChoices
     ' Launcher > Session's launch mode (DirectStart.vb).
     Private ReadOnly directStart As New DirectStartPicker()
+    Private ReadOnly directAssists As New DirectAssistsPicker()
     ' The settings as last saved (JSON), for "Replace the unsaved changes?" before a profile or the defaults.
     Private savedSettings As String
     ' Shown when the startup check found a newer release (DIRT3VR's header notice); opens Help / About to install it.
@@ -121,18 +126,18 @@ Partial Public Class MainForm
 
         ' The tabs in GRID Autosport VR's order. Each page scrolls on its own; from 1060 px wide its sections stand in two
         ' columns (ResponsiveColumns).
-        Dim launcherPage = AddColumnsPage(tabs, "Launcher")
-        BuildSession(launcherPage.First) : BuildBeforeLaunch(launcherPage.Second)
-        Dim graphics = AddColumnsPage(tabs, "Graphics")
+        Dim launcherPage = AddColumnsPage(tabs, "Launcher", AboutForm.HelpDirect)
+        BuildSession(launcherPage.First) : BuildAssists(launcherPage.First) : BuildBeforeLaunch(launcherPage.Second)
+        Dim graphics = AddColumnsPage(tabs, "Graphics", AboutForm.HelpGraphics)
         BuildGraphicsPreset(graphics.First) : BuildVrRendering(graphics.First) : BuildDesktop(graphics.First)
         BuildHud(graphics.Second) : BuildVrScreen(graphics.Second) : BuildQuality(graphics.Second) : BuildDesktopQuality(graphics.Second)
         Dim controlsTabs = AddSubTabs(tabs, "Controls")
         controlsTab = New ControlsTab(Me, context, settings, Sub(text) notice.Text = text, tips)
-        controlsTab.BuildRecenter(AddTabPage(controlsTabs, "VR"))
-        controlsTab.BuildControllers(AddTabPage(controlsTabs, "Driving"))
-        Dim seat = AddTabPage(controlsTabs, "Seat")
+        controlsTab.BuildRecenter(AddTabPage(controlsTabs, "VR", AboutForm.HelpControls))
+        controlsTab.BuildControllers(AddTabPage(controlsTabs, "Driving", AboutForm.HelpDriving))
+        Dim seat = AddTabPage(controlsTabs, "Seat", AboutForm.HelpHud)
         BuildSeat(seat) : controlsTab.BuildSeatMenu(seat)
-        Dim settingsPage = AddColumnsPage(tabs, "Settings")
+        Dim settingsPage = AddColumnsPage(tabs, "Settings", AboutForm.HelpRuntime)
         BuildPaths(settingsPage.First) : BuildHeadsetCheck(settingsPage.First) : BuildCompatibility(settingsPage.First) : BuildDiagnostics(settingsPage.First)
         BuildPreferences(settingsPage.Second) : BuildProfiles(settingsPage.Second)
         layout.Controls.Add(tabs, 0, 2)
@@ -174,7 +179,7 @@ Partial Public Class MainForm
                                            Try
                                                ReadSettings()
                                                notice.Text = "Checking " & VrRuntime.Label(settings.RuntimeMode) & "…"
-                                               notice.Text = Await VrRuntime.ProbeAsync(context, settings)
+                                               notice.Text = Await VrRuntime.ProbeAsync(context, settings, confirm:=Function(request) VrLayerRecoveryForm.Confirm(request, Me))
                                            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is UnauthorizedAccessException
                                                notice.Text = ex.Message
                                            Finally
@@ -215,19 +220,24 @@ Partial Public Class MainForm
         Return New Label With {.Name = name, .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False, .Text = text}
     End Function
 
-    ' A tab page with its own scrolling stack of sections.
-    Private Shared Function AddTabPage(owner As TabControl, title As String) As VerticalStack
+    ' A tab page with its own scrolling stack of sections, and its Instructions link (DIRT3VR) at the top.
+    Private Function AddTabPage(owner As TabControl, title As String, Optional topic As String = Nothing) As VerticalStack
         ' A tab's text shows "&" as written (the native tab control would take it for a shortcut key).
         Dim page As New TabPage(title.Replace("&", "&&")) With {.Name = title.Replace(" ", "") & "Page", .UseVisualStyleBackColor = False, .Padding = New Padding(12), .AutoScroll = True}
         Dim body = LauncherLayout.Stack()
         page.Controls.Add(body) : owner.TabPages.Add(page)
+        If topic IsNot Nothing Then
+            Dim link = LauncherLayout.HelpLink(Sub() ShowAbout(topic))
+            link.Tag = topic : link.AccessibleName = "Instructions: " & topic : link.Margin = New Padding(0, 0, 0, 6)
+            body.Controls.Add(link)
+        End If
         Return body
     End Function
 
     ' A tab page whose sections stand in two columns on wide windows.
-    Private Shared Function AddColumnsPage(owner As TabControl, title As String) As ResponsiveColumns
+    Private Function AddColumnsPage(owner As TabControl, title As String, Optional topic As String = Nothing) As ResponsiveColumns
         Dim columns As New ResponsiveColumns()
-        AddTabPage(owner, title).Controls.Add(columns)
+        AddTabPage(owner, title, topic).Controls.Add(columns)
         Return columns
     End Function
 
@@ -239,12 +249,22 @@ Partial Public Class MainForm
         Return inner
     End Function
 
+    ' Launcher > Difficulty and assists: AI difficulty, assists, damage and flashbacks for Practice and Race (DirectAssists.vb).
+    Private Sub BuildAssists(body As Control)
+        Dim section = LauncherLayout.Section(body, "Difficulty and assists")
+        directAssists.Build(section, Me)
+        directAssists.Show(settings)
+        section.Controls.Add(Info("DirectAssistsNote", "For Practice and Race. Game setting keeps what you chose in F1 2020 (Settings > Gameplay and Assists); the others apply to the launched session only and don't change F1 2020's settings. As in the game, ABS can only be off with braking assist off. AI difficulty runs from 0 (easiest) to 110 (hardest)."))
+        AddHandler directStart.Changed, Sub() directAssists.Enable(directStart.ChosenMode <> "normal")
+        directAssists.Enable(directStart.ChosenMode <> "normal")
+    End Sub
+
     ' Launcher > Session: what Launch VR shows in 3D, and the videos it skips.
     Private Sub BuildSession(body As Control)
         Dim section = LauncherLayout.Section(body, "Session")
         directStart.Build(section, Me)
         directStart.Show(settings)
-        section.Controls.Add(Info("DirectStartNote", "Practice and Race start F1 2020 straight on the grid at the chosen track, with Launch and with Launch VR, through the game's own benchmark start: F12020VR leaves the chosen driver's car to you, and the other cars race it. The car uses its default setup and your controls from F1 2020's Controls menu. After the finish F1 2020 quits, or starts the same session again. The race's results and screenshots that the benchmark start saves are removed afterwards. Normal opens the game's menus for careers, Grand Prix, Time Trial and multiplayer."))
+        section.Controls.Add(Info("DirectStartNote", "Practice and Race start F1 2020 straight on the grid at the chosen track, with Launch and with Launch VR, through the game's own benchmark start: F12020VR leaves the chosen driver's car to you, and the other cars race it. The car uses its default setup and your driving controls (Controls > Driving, and F1 2020's own for actions you didn't bind). After the finish F1 2020 quits, or starts the same session again. The race's results and screenshots that the benchmark start saves are removed afterwards. Normal opens the game's menus for careers, Grand Prix, Time Trial and multiplayer."))
         stereo.Checked = settings.VrStereo
         LauncherLayout.Field(section, "3D", stereo)
         ' Per-part 3D: the cockpit is always 3D with the box above; the other parts can stay on the flat screen.
@@ -389,7 +409,7 @@ Partial Public Class MainForm
         LauncherLayout.Field(section, "VSync", desktopVSync)
         LauncherLayout.Field(section, "Anti-aliasing", desktopAntiAliasing)
         ShowDesktop(settings)
-        section.Controls.Add(Info("DesktopNote", "For Launch on the monitor: F1 2020 starts with these instead of its own graphics settings, which come back when the game closes. Game setting keeps what you set in the game. VR sessions use the VR settings above."))
+        section.Controls.Add(Info("DesktopNote", "For Launch on the monitor: F1 2020 starts with these instead of its own graphics settings, which come back when the game closes. Game setting keeps what you set in the game. VR sessions use the VR settings above. FidelityFX is AMD's contrast adaptive sharpening (CAS) on top of TAA, for any graphics card: upscaling renders at 80 % of the resolution up to 1080p, 75 % above and 67 % at 4K, then sharpens the picture back up. F1 2020 has no FSR."))
     End Sub
 
     ' Graphics > Desktop quality: F1 2020's own options for a normal Launch (the same catalog as VR quality).
@@ -526,7 +546,62 @@ Partial Public Class MainForm
         runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, settings.RuntimeMode))
         LauncherLayout.StyleChoice(runtimeChoice, Me)
         LauncherLayout.Field(section, "OpenXR runtime", runtimeChoice)
-        section.Controls.Add(Info("RuntimeNote", "VDXR connects through Virtual Desktop; SteamVR needs SteamVR running with the headset connected. The system default follows whichever OpenXR runtime your headset software made active."))
+        steamManifest = settings.SteamRuntimeManifest : vdxrManifest = settings.VdxrRuntimeManifest : otherManifest = settings.OtherRuntimeManifest
+        Dim fileRow As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = True, .Margin = New Padding(0)}
+        fileRow.Controls.AddRange({runtimeFile, runtimeBrowse})
+        LauncherLayout.Field(section, "Runtime file", fileRow)
+        AddHandler runtimeBrowse.Click, Sub() BrowseRuntime()
+        AddHandler runtimeChoice.SelectedIndexChanged, Sub()
+                                                           ShowRuntimeFile()
+                                                           ' Other OpenXR runtime has nothing to find on its own: ask for its file straight away.
+                                                           If windowReady AndAlso Not quietChanges AndAlso SelectedRuntimeMode() = "other" AndAlso otherManifest = "" Then BrowseRuntime()
+                                                       End Sub
+        ShowRuntimeFile()
+        section.Controls.Add(Info("RuntimeNote", "VDXR connects through Virtual Desktop; SteamVR needs SteamVR running with the headset connected. The system default follows whichever OpenXR runtime your headset software made active. " &
+                                  "Other OpenXR runtime: for a headset with its own OpenXR runtime, browse to that runtime's .json file; F1 2020 is 64-bit, so the runtime must be too. Check runtime and headset tells whether it works. Only VDXR, SteamVR and xr-sim have been tried with F12020VR so far."))
+    End Sub
+
+    Private Function SelectedRuntimeMode() As String
+        Return RuntimeModes(Math.Max(0, runtimeChoice.SelectedIndex))
+    End Function
+
+    ' The file the chosen runtime uses: the PC's active runtime for the system default, the one found or chosen for VDXR
+    ' and SteamVR, the chosen .json for Other.
+    Private Sub ShowRuntimeFile()
+        Dim mode = SelectedRuntimeMode()
+        runtimeBrowse.Enabled = mode <> "system"
+        Select Case mode
+            Case "system" : runtimeFile.Text = "The PC's active OpenXR runtime (set by your headset software)."
+            Case "steamvr" : runtimeFile.Text = If(steamManifest <> "", steamManifest, If(Discovery.SteamRuntime(), "SteamVR's steamxr_win64.json was not found."))
+            Case "vdxr" : runtimeFile.Text = If(vdxrManifest <> "", vdxrManifest, If(Discovery.VdxrRuntime(), "VDXR's virtualdesktop-openxr.json was not found."))
+            Case Else : runtimeFile.Text = If(otherManifest <> "", otherManifest, "No file chosen: Browse… to the runtime's .json.")
+        End Select
+        If runtimeFile.Text = "" Then runtimeFile.Text = "Not found: Browse… to the runtime's .json."
+    End Sub
+
+    ' Picks the chosen runtime's manifest and checks it at once (a 64-bit library, the expected file for VDXR and SteamVR).
+    Private Sub BrowseRuntime()
+        Dim mode = SelectedRuntimeMode()
+        If mode = "system" Then Return
+        Dim expected = If(mode = "steamvr", "steamxr_win64.json", If(mode = "vdxr", "virtualdesktop-openxr.json", ""))
+        Using picker As New OpenFileDialog With {.Title = "Choose the OpenXR runtime's .json file", .CheckFileExists = True,
+                                                 .Filter = If(expected = "", "OpenXR runtime manifest (*.json)|*.json", VrRuntime.Label(mode) & " runtime (" & expected & ")|" & expected), .FileName = expected}
+            Dim current = If(mode = "steamvr", steamManifest, If(mode = "vdxr", vdxrManifest, otherManifest))
+            If current <> "" AndAlso Directory.Exists(Path.GetDirectoryName(current)) Then picker.InitialDirectory = Path.GetDirectoryName(current)
+            If picker.ShowDialog(Me) <> DialogResult.OK Then Return
+            Try
+                Dim chosen = If(mode = "other", VrRuntime.Resolve("other", "", otherManifest:=picker.FileName), If(mode = "steamvr", VrRuntime.Resolve("steamvr", picker.FileName), VrRuntime.Resolve("vdxr", "", vdxrManifest:=picker.FileName)))
+                Select Case mode
+                    Case "steamvr" : steamManifest = chosen.ManifestPath
+                    Case "vdxr" : vdxrManifest = chosen.ManifestPath
+                    Case Else : otherManifest = chosen.ManifestPath
+                End Select
+                ShowRuntimeFile()
+                notice.Text = "Runtime file chosen: " & chosen.Name & ". Check runtime and headset tells whether it works; Save settings or Launch VR keeps it."
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException OrElse TypeOf ex Is KeyNotFoundException OrElse TypeOf ex Is InvalidOperationException
+                notice.Text = "That file can't be used: " & ex.Message
+            End Try
+        End Using
     End Sub
 
     ' Settings > Headset check: the runtime's headset and the per-eye size a 3D session would render.
@@ -646,7 +721,15 @@ Partial Public Class MainForm
 
     ' A whole set of settings into the controls (a loaded profile, the defaults); nothing is saved.
     Private Sub ShowSettings(value As LauncherSettings)
-        runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, value.RuntimeMode))
+        steamManifest = value.SteamRuntimeManifest : vdxrManifest = value.VdxrRuntimeManifest : otherManifest = value.OtherRuntimeManifest
+        ' A profile's Other runtime without a file here asks at Launch VR, not while the profile loads.
+        Dim wasQuiet = quietChanges : quietChanges = True
+        Try
+            runtimeChoice.SelectedIndex = Math.Max(0, Array.IndexOf(RuntimeModes, value.RuntimeMode))
+        Finally
+            quietChanges = wasQuiet
+        End Try
+        ShowRuntimeFile()
         windowChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrWindowSizes, (value.VrWindowWidth, value.VrWindowHeight)))
         stereo.Checked = value.VrStereo : vr3dCarViews.Checked = value.Vr3dCarViews : vr3dCinematic.Checked = value.Vr3dCinematic
         steadyCamera.Checked = value.VrSteadyCamera : skipVideos.Checked = value.SkipIntroVideos
@@ -668,6 +751,7 @@ Partial Public Class MainForm
         diagnostics.Checked = value.DiagnosticLogging
         modernInterface.Checked = value.ModernInterface
         directStart.Show(value)
+        directAssists.Show(value)
         ShowDesktop(value)
         desktopQuality.Values = value.DesktopGraphicsQuality
         controlsTab.Show(value)
@@ -694,6 +778,7 @@ Partial Public Class MainForm
 
     Private Sub ReadSettings()
         settings.RuntimeMode = RuntimeModes(Math.Max(0, runtimeChoice.SelectedIndex))
+        settings.SteamRuntimeManifest = steamManifest : settings.VdxrRuntimeManifest = vdxrManifest : settings.OtherRuntimeManifest = otherManifest
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
         settings.VrStereo = stereo.Checked
@@ -713,6 +798,7 @@ Partial Public Class MainForm
         settings.DiagnosticLogging = diagnostics.Checked
         settings.ModernInterface = modernInterface.Checked
         directStart.Read(settings)
+        directAssists.Read(settings)
         settings.DesktopDisplayMode = DesktopGraphics.DisplayModes(Math.Max(0, desktopMode.SelectedIndex)).Id
         settings.DesktopResolution = desktopResolutions(Math.Max(0, desktopResolution.SelectedIndex))
         settings.DesktopVSync = DesktopGraphics.VSyncModes(Math.Max(0, desktopVSync.SelectedIndex)).Id
@@ -769,7 +855,8 @@ Partial Public Class MainForm
         If SessionActive Then Throw New IOException("A VR session is already running.")
         Dim wheelNote = controlsTab.Commit()
         Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False}
-        For Each item In {"--launch", "--quiet", "--game", context.GameRoot}
+        ' --confirm-addons: the session process asks before turning off an OpenXR add-on that stops VR (Disable and retry).
+        For Each item In {"--launch", "--quiet", "--confirm-addons", "--game", context.GameRoot}
             start.ArgumentList.Add(item)
         Next
         monitor = New LaunchProgressMonitor(Me, context, start)
@@ -887,9 +974,9 @@ Partial Public Class MainForm
         preferences.Save(context)
     End Sub
 
-    Private Sub ShowAbout()
+    Private Sub ShowAbout(Optional topic As String = Nothing)
         Dim changed = False
-        Using dialog As New AboutForm(context, availableUpdate, blocker:=AddressOf UpdateBlocker)
+        Using dialog As New AboutForm(context, availableUpdate, blocker:=AddressOf UpdateBlocker, initialTopic:=topic)
             AddHandler dialog.UpdatePreferenceChanged, Sub()
                                                            changed = True : availableUpdate = Nothing : updateNotice.Visible = False
                                                        End Sub

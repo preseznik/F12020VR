@@ -3,12 +3,19 @@
 #include <MinHook.h>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
 // The benchmark update's thunk (direct_start_x64.asm) calls f12020vrBenchmarkUpdate with the mode before the original.
 extern "C" void* f12020vrRealBenchmarkUpdate=nullptr;
 extern "C" void f12020vrBenchmarkUpdateThunk();
+// The setting getter's thunk (direct_start_x64.asm) answers from these for the primary player: -1 is the game's own.
+extern "C" void* f12020vrRealSetting=nullptr;
+extern "C" int32_t f12020vrSettingOverrides[32]={-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+extern "C" uint32_t f12020vrSettingReads[32]={};
+extern "C" void f12020vrSettingThunk();
 
 namespace f12020vr::directstart {
 namespace {
@@ -65,6 +72,22 @@ constexpr uintptr_t TCamNameRva=0x2060a28; // "pod", the T-cam F1 2020 shows unt
 constexpr unsigned MaxReapplies=20;
 using SetCamera=bool (*)(uintptr_t manager,uintptr_t vehicle,const char* name,uint32_t viewport);
 using Lookup=uintptr_t (*)(uintptr_t cameras,const char* name);
+
+// Difficulty and assists (docs/research/direct-start.md, "Difficulty and assists"): the benchmark start keeps the
+// player's own DifficultySystem settings (it sets only safety car 15 and formation lap 18 to off, e06659..e066e6), so
+// the launcher's choices are answered by DifficultySystem::getSetting (adb0b0)(system, index, player) for this process.
+// The player's profile is never written. Indices from the settings' names (adf9c0's table at ae0794), ranges from the
+// game's assist presets (adb300) and the options lists (8f9f90, 915830).
+constexpr uintptr_t GetSettingRva=0xadb0b0;
+constexpr uint8_t GetSettingEntry[]={0x40,0x53,0x55,0x56,0x48,0x83,0xec,0x30,0x48,0x63,0xf2,0x41,0x8b,0xd8,0x45,0x8b,0xc8,0x48,0x8d,0x54,0x24,0x68,
+                                     0x44,0x8b,0xc6,0x48,0x8b,0xe9,0xe8,0x6f,0xfe,0xff,0xff}; // ...; call adaf40 (the fixed rules)
+struct Setting { uint32_t index; int32_t maximum; const char* name; };
+constexpr Setting Settings[]={{0,110,"ai_strength"},{1,1,"flashbacks"},{3,3,"braking_assist"},{4,1,"abs"},{5,2,"traction_control"},
+                              {6,2,"dynamic_racing_line"},{7,1,"racing_line_type"},{8,3,"gearbox"},{9,1,"pit_assist"},{10,1,"pit_release_assist"},
+                              {14,3,"vehicle_damage"}};
+// driving_proficiency (2) stays the player's: getSetting reads it again through its own entry (adb1a4) to pick a
+// preset's value, so a forced Custom (5) would give the settings left to the game the profile's stored custom values.
+std::atomic<bool> assistsPending{};
 
 uintptr_t base{};
 Logger logger{};
@@ -127,6 +150,72 @@ void ApplyCamera(uintptr_t mode) noexcept {
     if(logger && reapplies<=3) logger("Direct start camera: F1 2020 showed the T-cam again; %s %s",forced->name,changed ? "set again" : "not set");
 }
 
+// F12020VR_DIRECT_ASSISTS: "index=value" pairs separated by commas, from the launcher (DirectAssists.Environment).
+// Anything unknown or out of range leaves the whole list to the game.
+bool ParseAssists() noexcept {
+    char text[256]{};
+    const DWORD length=GetEnvironmentVariableA("F12020VR_DIRECT_ASSISTS",text,sizeof(text));
+    if(!length || length>=sizeof(text)) return false;
+    int32_t values[32]; for(auto& value:values) value=-1;
+    bool any=false;
+    for(const char* cursor=text; *cursor;) {
+        char* end{};
+        const long index=std::strtol(cursor,&end,10);
+        if(end==cursor || *end!='=') return false;
+        const char* number=end+1;
+        const long value=std::strtol(number,&end,10);
+        if(end==number || (*end && *end!=',')) return false;
+        const Setting* known{};
+        for(const auto& item:Settings) if(long(item.index)==index) known=&item;
+        if(!known || value<0 || value>known->maximum) return false;
+        values[index]=int32_t(value); any=true;
+        cursor=*end ? end+1 : end;
+    }
+    if(!any) return false;
+    // F1 2020 keeps ABS on while braking assist is on (adaf40); the launcher only turns ABS off with braking assist off.
+    if(values[4]==0 && values[3]!=0) return false;
+    std::memcpy(f12020vrSettingOverrides,values,sizeof(values));
+    return true;
+}
+
+void InstallAssists() noexcept {
+    if(!ParseAssists()) {
+        char text[8]{};
+        if(logger && GetEnvironmentVariableA("F12020VR_DIRECT_ASSISTS",text,sizeof(text))) logger("Direct start assists: unexpected F12020VR_DIRECT_ASSISTS; the game's own settings apply");
+        return;
+    }
+    if(!Same(GetSettingRva,GetSettingEntry,sizeof(GetSettingEntry))) { if(logger) logger("Direct start assists: unexpected code at RVA %llx; the game's own settings apply",static_cast<unsigned long long>(GetSettingRva)); return; }
+    const auto initialized=MH_Initialize();
+    if(initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) { if(logger) logger("Direct start assists: MinHook=%d; the game's own settings apply",initialized); return; }
+    auto* target=reinterpret_cast<void*>(base+GetSettingRva);
+    const auto created=MH_CreateHook(target,reinterpret_cast<void*>(&f12020vrSettingThunk),&f12020vrRealSetting);
+    const auto enabled=created==MH_OK ? MH_EnableHook(target) : created;
+    assistsPending=enabled==MH_OK;
+    if(!logger) return;
+    char chosen[384]{}; size_t used=0;
+    for(const auto& item:Settings) {
+        if(f12020vrSettingOverrides[item.index]<0 || used>=sizeof(chosen)) continue;
+        const int written=std::snprintf(chosen+used,sizeof(chosen)-used," %s=%d",item.name,f12020vrSettingOverrides[item.index]);
+        if(written>0) used+=size_t(written);
+    }
+    logger("Direct start assists: getSetting hook create=%d enable=%d;%s",created,enabled,chosen);
+}
+
+// At lights out: how often the game read each chosen setting by then (0: it reads that one elsewhere or later).
+void LogAssistReads() noexcept {
+    assistsPending=false;
+    if(!logger) return;
+    char reads[384]{}; size_t used=0;
+    for(uint32_t index=0; index<32; ++index) {
+        if(f12020vrSettingOverrides[index]<0 || used>=sizeof(reads)) continue;
+        const char* name="?";
+        for(const auto& item:Settings) if(item.index==index) name=item.name;
+        const int written=std::snprintf(reads+used,sizeof(reads)-used," %s=%u",name,f12020vrSettingReads[index]);
+        if(written>0) used+=size_t(written);
+    }
+    logger("Direct start assists: reads answered by lights out:%s",reads);
+}
+
 void InstallCamera() noexcept {
     if(!Same(UpdateRva,UpdateEntry,sizeof(UpdateEntry)) || !Same(InProgressCheckRva,InProgressCheck,sizeof(InProgressCheck)) || !Same(CycleRva,Cycle,sizeof(Cycle)) ||
        !Same(LightsCallRva,LightsCall,sizeof(LightsCall)) || !Same(SetCameraRva,SetCameraEntry,sizeof(SetCameraEntry)) ||
@@ -172,6 +261,7 @@ bool Install(Logger log) noexcept {
             FlushInstructionCache(GetCurrentProcess(),site,sizeof(Nop5));
             installed=true;
             if(log) log("Direct start: the benchmark start leaves the followed car to the player (BENCHMARK controller flag not set)");
+            InstallAssists();
             InstallCamera();
         });
     } catch(...) { }
@@ -181,6 +271,8 @@ bool Install(Logger log) noexcept {
 
 extern "C" void f12020vrBenchmarkUpdate(uintptr_t mode) noexcept {
     using namespace f12020vr::directstart;
-    if(!mode || cameraDone.load(std::memory_order_relaxed)) return;
+    if(!mode) return;
+    if(assistsPending.load(std::memory_order_relaxed) && *reinterpret_cast<const uint8_t*>(mode+InProgress)) LogAssistReads();
+    if(cameraDone.load(std::memory_order_relaxed)) return;
     ApplyCamera(mode);
 }

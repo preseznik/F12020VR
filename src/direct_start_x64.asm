@@ -1,9 +1,12 @@
-; The direct start's entry on F1_2020_dx12.exe's GameModeBenchmark::update (e07210)(mode, timing), register-transparent
+; The direct start's entries on F1_2020_dx12.exe. First GameModeBenchmark::update (e07210)(mode, timing), register-transparent
 ; as AGENTS.md requires (the frame of game_hooks_x64.asm's camera handler entry): saves rax, rcx, rdx, r8-r11 and
 ; xmm0-xmm5, calls direct_start.cpp's f12020vrBenchmarkUpdate with the mode, restores every register and tail-jumps
 ; into the original, which then runs exactly as if called directly. Windows x64 has no red zone below rsp.
 EXTERN f12020vrBenchmarkUpdate:PROC
 EXTERN f12020vrRealBenchmarkUpdate:QWORD
+EXTERN f12020vrRealSetting:QWORD
+EXTERN f12020vrSettingOverrides:DWORD
+EXTERN f12020vrSettingReads:DWORD
 
 .code
 f12020vrBenchmarkUpdateThunk PROC FRAME
@@ -48,4 +51,28 @@ f12020vrBenchmarkUpdateThunk PROC FRAME
     pop rax
     jmp qword ptr [f12020vrRealBenchmarkUpdate]
 f12020vrBenchmarkUpdateThunk ENDP
+
+; The direct start's difficulty and assists (Launcher > Difficulty and assists) on F1_2020_dx12.exe's
+; DifficultySystem::getSetting (adb0b0)(system, index, player) -> eax: for the primary player (r8d 0) and an index below
+; 20h whose f12020vrSettingOverrides entry is not -1, counts the read in f12020vrSettingReads and returns the entry;
+; otherwise tail-jumps into the original with every argument as it came (rdx only zero-extended: the original reads
+; edx alone). It changes rax, the upper half of rdx and the flags, a subset of what the original changes (rax, rcx, rdx,
+; r8-r11, flags), and reads no stack, so callers that keep values in volatile registers see what they would see.
+f12020vrSettingThunk PROC
+    cmp edx, 20h
+    jae original
+    test r8d, r8d
+    jne original
+    mov edx, edx
+    lea rax, f12020vrSettingOverrides
+    cmp dword ptr [rax + rdx*4], -1
+    je original
+    lea rax, f12020vrSettingReads
+    inc dword ptr [rax + rdx*4]
+    lea rax, f12020vrSettingOverrides
+    mov eax, dword ptr [rax + rdx*4]
+    ret
+original:
+    jmp qword ptr [f12020vrRealSetting]
+f12020vrSettingThunk ENDP
 END

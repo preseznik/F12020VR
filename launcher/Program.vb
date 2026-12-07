@@ -3,7 +3,7 @@ Imports System.Windows.Forms
 ' Adapted from DIRT3VR launcher/Program.vb (0bb2fdf), with DiRT2VR's session process and file worker
 ' (launcher/Program.vb, 05d3cf9):
 '   F12020VR.exe                         the launcher window
-'   F12020VR.exe --launch                one VR session (started by the window; also usable from a shell, add --quiet)
+'   F12020VR.exe --launch                one VR session (started by the window with --confirm-addons: it asks before turning off an OpenXR add-on that stops VR; also usable from a shell, add --quiet)
 '   F12020VR.exe --restore               restore files an interrupted session left
 '   F12020VR.exe --worker <operation>    the game folder's proxy, retried elevated when access is denied
 '   --discover, --check-install, --check-uninstall, --probe-runtime   for Setup and diagnostics
@@ -14,8 +14,10 @@ Imports System.Windows.Forms
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
 ' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
-' controller button would make), --driving-controls <json> (Controls > Driving's file for this session) and
-' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session).
+' controller button would make), --driving-controls <json> (Controls > Driving's file for this session),
+' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session) and
+' --assists ai=85,gearbox=automatic,braking=off,abs=on,tc=off,line=corners,damage=full,flashbacks=off (Launcher >
+' Difficulty and assists for this session, any of them).
 ' The saved settings stay as they are.
 Public Module Program
     ' The launcher window closes or keeps running in the tray as before; only the session and worker modes exit with these.
@@ -124,7 +126,7 @@ Public Module Program
     Private Function SessionOptions(arguments As String()) As VrSessionOptions
         Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
                                                  .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture"),
-                                                 .NoBackgroundPlay = arguments.Contains("--no-background-play"), .Desktop = arguments.Contains("--desktop"),
+                                                 .NoBackgroundPlay = arguments.Contains("--no-background-play"), .ConfirmAddOns = arguments.Contains("--confirm-addons"), .Desktop = arguments.Contains("--desktop"),
                                                  .LighterReflections = arguments.Contains("--lighter-reflections"), .SharedOncePerPair = arguments.Contains("--shared-once-per-pair")}
         Dim scale = Argument(arguments, "--render-scale", "")
         If scale <> "" Then
@@ -156,6 +158,8 @@ Public Module Program
         End If
         result.LaunchMode = Argument(arguments, "--launch-mode", "")
         If result.LaunchMode <> "" AndAlso Not DirectStart.Modes.Contains(result.LaunchMode) Then Throw New ArgumentException("--launch-mode takes normal, practice or race.")
+        result.Assists = Argument(arguments, "--assists", "")
+        If result.Assists <> "" Then DirectAssists.Apply(New LauncherSettings(), result.Assists)
         result.QualityPreset = Argument(arguments, "--quality", "")
         If result.QualityPreset <> "" AndAlso result.QualityPreset <> "game" AndAlso GraphicsCatalog.Current.PresetById(result.QualityPreset) Is Nothing Then
             Throw New ArgumentException("--quality takes game or " & String.Join(", ", GraphicsCatalog.Current.Presets.Select(Function(p) p.Id)) & ".")

@@ -54,6 +54,8 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   benchmark file: straight into a race, AI-driven; the launcher writes the game's own camera names, docs/research/benchmark.md;
   also `--weather light_rain --driver lewis_hamilton --grid 1 --cars 3 --laps 2 --once`), `--launch-mode normal|practice|race`
   (Launcher > Session's direct start for this session only, the player driving: docs/research/direct-start.md),
+  `--assists ai=85,gearbox=automatic,braking=off,abs=on,tc=off,line=corners,damage=full,flashbacks=off` (Launcher >
+  Difficulty and assists for this session only, any of them; "Difficulty and assists" in docs/research/direct-start.md),
   `--driving-controls <json>` (an absolute path: a driving-controls.json used instead of the saved Controls > Driving for
   this session; docs/research/driving-controls.md), `--cockpit-wheel game|follow --wheel-rotation <180-2520>` (Controls >
   Driving > Cockpit steering wheel for this session only; docs/research/cockpit-wheel.md), `--lab-dx12` (the stock DX12 executable, no proxy), `--graphics

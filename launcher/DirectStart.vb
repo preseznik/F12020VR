@@ -127,6 +127,15 @@ Public NotInheritable Class DirectStartPicker
     Private ReadOnly laps As New ValueSlider("DirectLaps", 1, DirectStart.MaximumLaps, 3, "")
     Private ReadOnly opponents As New ValueSlider("DirectOpponents", 1, DirectStart.MaximumOpponents, 19, "")
     Private ReadOnly gridSlot As New ValueSlider("DirectGridSlot", 1, DirectStart.MaximumOpponents + 1, 10, "")
+    ' Raised when the launch mode or another choice changes (Launcher > Difficulty and assists follows the mode).
+    Public Event Changed()
+
+    Public ReadOnly Property ChosenMode As String
+        Get
+            Return DirectStart.Modes(Math.Max(0, mode.SelectedIndex))
+        End Get
+    End Property
+
     Private ReadOnly summary As New Label With {.Name = "DirectSummary", .AutoSize = True, .Tag = "hint", .UseMnemonic = False, .Margin = New Padding(0, 4, 0, 8)}
 
     Public ReadOnly Property ModeChoice As ComboBox
@@ -207,5 +216,6 @@ Public NotInheritable Class DirectStartPicker
         Dim current As New LauncherSettings()
         Read(current)
         summary.Text = If(direct, DirectStart.Describe(current), "Launch and Launch VR open F1 2020's own menus, where you choose a mode and event.")
+        RaiseEvent Changed()
     End Sub
 End Class

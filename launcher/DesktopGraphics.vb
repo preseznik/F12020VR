@@ -12,10 +12,17 @@ Public NotInheritable Class DesktopGraphics
     Public Shared ReadOnly DisplayModes As (Id As String, Label As String, Value As String)() = {
         ("game", "Game setting", ""), ("fullscreen", "Fullscreen", "1"), ("borderless", "Borderless window (windowed fullscreen)", "2"), ("windowed", "Window", "0")}
     Public Shared ReadOnly VSyncModes As (Id As String, Label As String)() = {("game", "Game setting"), ("on", "On"), ("off", "Off")}
-    ' F1 2020's anti-aliasing modes (the game names them off, taa, taa_checkerboard, cmaa, dlss at RVA 223c10) as the
-    ' settings file's flags. Its two FidelityFX modes (taa_cas, taa_cas_upscale) are left to the game.
+    ' F1 2020's anti-aliasing modes (the game names them off, taa, taa_checkerboard, cmaa, dlss, taa_cas and
+    ' taa_cas_upscale at RVA 223c10) as the settings file's flags. The two FidelityFX CAS modes are TAA with <antialiasing
+    ' cas>: 1 sharpens at full resolution, 3 renders at 80 % (up to 1080p), 75 % or 67 % (4K) and upscales
+    ' (docs/research/graphics-options.md).
     Public Shared ReadOnly AntiAliasingModes As (Id As String, Label As String)() = {
-        ("game", "Game setting"), ("off", "Off"), ("taa", "TAA"), ("taa_checkerboard", "TAA and checkerboard"), ("cmaa2", "CMAA2"), ("dlss", "DLSS (NVIDIA RTX)")}
+        ("game", "Game setting"), ("off", "Off"), ("taa", "TAA"), ("taa_checkerboard", "TAA and checkerboard"), ("cmaa2", "CMAA2"), ("dlss", "DLSS (NVIDIA RTX)"),
+        ("taa_cas", "TAA and FidelityFX sharpening"), ("taa_cas_upscale", "TAA and FidelityFX upscaling")}
+    ' <antialiasing cas> per mode.
+    Public Shared Function CasValue(mode As String) As String
+        Return If(mode = "taa_cas", "1", If(mode = "taa_cas_upscale", "3", "0"))
+    End Function
     ' Common 16:9 sizes; the launcher adds the monitor's own.
     Public Shared ReadOnly Resolutions As (Width As Integer, Height As Integer)() = {(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)}
 
@@ -54,11 +61,11 @@ Public NotInheritable Class DesktopGraphics
         If settings.DesktopVSync <> "game" Then result.Add(SessionFiles.Change("graphics_card/resolution", "vsync", If(settings.DesktopVSync = "on", "true", "false")))
         If settings.DesktopAntiAliasing <> "game" Then
             Dim aa = settings.DesktopAntiAliasing
-            result.AddRange({SessionFiles.Change("antialiasing", "taa", If(aa = "taa" OrElse aa = "taa_checkerboard" OrElse aa = "dlss", "true", "false")),
+            result.AddRange({SessionFiles.Change("antialiasing", "taa", If(aa = "cmaa2" OrElse aa = "off", "false", "true")),
                              SessionFiles.Change("antialiasing", "checkerboard", If(aa = "taa_checkerboard", "true", "false")),
                              SessionFiles.Change("antialiasing", "cmaa2", If(aa = "cmaa2", "true", "false")),
                              SessionFiles.Change("antialiasing", "dlss", If(aa = "dlss", "true", "false")),
-                             SessionFiles.Change("antialiasing", "cas", "0")})
+                             SessionFiles.Change("antialiasing", "cas", CasValue(aa))})
         End If
         Return SessionFiles.Merge(result)
     End Function

@@ -77,7 +77,7 @@ Public Module VrRuntime
                 Return TryCast(key?.GetValue("ActiveRuntime"), String)
             End Using
         Catch ex As Exception When TypeOf ex Is Security.SecurityException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is IOException
-            Throw New IOException("This PC's OpenXR runtime can't be read. Choose VDXR or SteamVR under Settings → VR runtime.", ex)
+            Throw New IOException("This PC's OpenXR runtime can't be read. Choose VDXR or SteamVR under Settings → Paths and runtime.", ex)
         End Try
     End Function
 
@@ -85,7 +85,7 @@ Public Module VrRuntime
     ' the headset check's runtime name) applies to it; any other manifest is an other runtime.
     Private Function ResolveSystem() As RuntimeInfo
         Dim active = SystemManifestReader.Invoke()
-        If String.IsNullOrWhiteSpace(active) Then Throw New IOException("No OpenXR runtime is set as this PC's default. Make your headset software the active OpenXR runtime (VDXR in Virtual Desktop Streamer, or SteamVR's OpenXR setting), or choose VDXR or SteamVR under Settings → VR runtime.")
+        If String.IsNullOrWhiteSpace(active) Then Throw New IOException("No OpenXR runtime is set as this PC's default. Make your headset software the active OpenXR runtime (VDXR in Virtual Desktop Streamer, or SteamVR's OpenXR setting), or choose VDXR or SteamVR under Settings → Paths and runtime.")
         Dim path = Environment.ExpandEnvironmentVariables(active.Trim())
         If Not IO.Path.IsPathFullyQualified(path) OrElse Not File.Exists(path) Then Throw New IOException("This PC's default OpenXR runtime was not found: " & path)
         Dim manifestName = IO.Path.GetFileName(path)
@@ -99,14 +99,14 @@ Public Module VrRuntime
         If mode = "system" Then Return ResolveSystem()
         If mode = "other" Then
             ' Any runtime manifest, as long as its library is 64-bit (ReadManifest); the runtime check shows the rest.
-            If String.IsNullOrWhiteSpace(otherManifest) Then Throw New IOException("Select the OpenXR runtime's .json file in Settings → VR runtime, then check the runtime and headset.")
+            If String.IsNullOrWhiteSpace(otherManifest) Then Throw New IOException("Select the OpenXR runtime's .json file under Settings → Paths and runtime (Browse…), then check the runtime and headset.")
             If Not String.Equals(IO.Path.GetExtension(otherManifest), ".json", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Select the OpenXR runtime's .json manifest file.")
             If Not File.Exists(otherManifest) Then Throw New IOException("The OpenXR runtime manifest was not found: " & otherManifest)
             Return ReadManifest(mode, otherManifest)
         End If
         Dim path = If(mode = "steamvr", If(String.IsNullOrWhiteSpace(steamManifest), Discovery.SteamRuntime(), steamManifest), If(String.IsNullOrWhiteSpace(vdxrManifest), Discovery.VdxrRuntime(), vdxrManifest))
         Dim expected = If(mode = "steamvr", "steamxr_win64.json", "virtualdesktop-openxr.json")
-        If String.IsNullOrWhiteSpace(path) OrElse Not File.Exists(path) Then Throw New IOException(If(mode = "vdxr", "VDXR's runtime was not found. Install Virtual Desktop Streamer or select its virtualdesktop-openxr.json file in Settings.", "SteamVR's runtime was not found. Install SteamVR or select its steamxr_win64.json file in Settings."))
+        If String.IsNullOrWhiteSpace(path) OrElse Not File.Exists(path) Then Throw New IOException(If(mode = "vdxr", "VDXR's runtime was not found. Install Virtual Desktop Streamer or choose its virtualdesktop-openxr.json under Settings → Paths and runtime (Browse…).", "SteamVR's runtime was not found. Install SteamVR or choose its steamxr_win64.json under Settings → Paths and runtime (Browse…)."))
         If Not String.Equals(IO.Path.GetFileName(path), expected, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Select " & expected & " for " & If(mode = "vdxr", "VDXR", "SteamVR") & ".")
         Return ReadManifest(mode, path)
     End Function
@@ -135,9 +135,18 @@ Public Module VrRuntime
         End Using
     End Function
 
-    Public Async Function ProbeAsync(context As InstallContext, settings As LauncherSettings, Optional cancellation As CancellationToken = Nothing) As Task(Of String)
-        Dim headset = Await ReadHeadsetAsync(context, settings, cancellation)
-        Return headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()) & Environment.NewLine & "No game or VR session was started."
+    ' The headset check, with the OpenXR add-ons a session would turn off: the remembered ones, and with confirm (the
+    ' window's question) one that stops the check, as Launch VR does. Without confirm such an add-on is reported.
+    Public Async Function ProbeAsync(context As InstallContext, settings As LauncherSettings, Optional cancellation As CancellationToken = Nothing,
+                                     Optional confirm As Func(Of VrLayerRecoveryRequest, VrLayerRecoveryChoice) = Nothing) As Task(Of String)
+        settings.Validate()
+        Dim runtime = Resolve(settings.RuntimeMode, settings.SteamRuntimeManifest, settings.VdxrRuntimeManifest, settings.OtherRuntimeManifest)
+        Dim preflight = Await VrLayerPreflight.ReadHeadsetAsync(context, Function(layers) ReadHeadsetAsync(context, settings, cancellation, runtime, layers), confirm)
+        Dim lines As New List(Of String) From {preflight.Headset.Summary(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight())}
+        If preflight.Bypasses.Count > 0 Then lines.Add("Turned off for F1 2020: " & String.Join(", ", preflight.Bypasses.Select(Function(layer) layer.DisplayName)) & ".")
+        If preflight.Warning <> "" Then lines.Add(preflight.Warning)
+        lines.Add("No game or VR session was started.")
+        Return String.Join(Environment.NewLine, lines)
     End Function
 
     Public Async Function ReadHeadsetAsync(context As InstallContext, settings As LauncherSettings, Optional cancellation As CancellationToken = Nothing, Optional selectedRuntime As RuntimeInfo = Nothing, Optional layers As IReadOnlyList(Of VrLayerBypass) = Nothing) As Task(Of HeadsetResolution)
@@ -214,10 +223,10 @@ Public Module VrRuntime
 
     Public Function NoHeadsetHint(mode As String) As String
         Select Case mode
-            Case "steamvr" : Return "SteamVR reports no headset. Start SteamVR with your headset connected and try again. If you connect through Virtual Desktop, choose VDXR under Settings → VR runtime."
-            Case "system" : Return "This PC's default OpenXR runtime reports no headset. Start your headset software with the headset connected and make it the active OpenXR runtime, or choose VDXR or SteamVR under Settings → VR runtime."
-            Case "other" : Return "The other OpenXR runtime reports no headset. Start its software with your headset connected and try again, or choose VDXR or SteamVR under Settings → VR runtime."
-            Case Else : Return "No headset is connected through Virtual Desktop (VDXR). Connect your headset in Virtual Desktop and try again. If your headset uses SteamVR (Steam Frame, Valve Index, HTC Vive, or Pico through SteamVR), choose SteamVR under Settings → VR runtime."
+            Case "steamvr" : Return "SteamVR reports no headset. Start SteamVR with your headset connected and try again. If you connect through Virtual Desktop, choose VDXR under Settings → Paths and runtime."
+            Case "system" : Return "This PC's default OpenXR runtime reports no headset. Start your headset software with the headset connected and make it the active OpenXR runtime, or choose VDXR or SteamVR under Settings → Paths and runtime."
+            Case "other" : Return "The other OpenXR runtime reports no headset. Start its software with your headset connected and try again, or choose VDXR or SteamVR under Settings → Paths and runtime."
+            Case Else : Return "No headset is connected through Virtual Desktop (VDXR). Connect your headset in Virtual Desktop and try again. If your headset uses SteamVR (Steam Frame, Valve Index, HTC Vive, or Pico through SteamVR), choose SteamVR under Settings → Paths and runtime."
         End Select
     End Function
 
