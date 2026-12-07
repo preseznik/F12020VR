@@ -77,6 +77,21 @@ Public NotInheritable Class SeatMenuWheel
         devices(index) = "" : buttons(index) = -1
     End Sub
 
+    ' The instance GUIDs with a bound button.
+    Public Function DeviceIds() As IEnumerable(Of String)
+        Return Enumerable.Range(0, Names.Length).Where(Function(i) Bound(i)).Select(Function(i) devices(i)).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+    End Function
+
+    ' A wheel Windows re-registered (ControllerCheck): its buttons move to its new instance GUID. True when any moved.
+    Public Function Retarget(oldId As String, newId As String) As Boolean
+        If Not Valid(newId, 0) Then Return False
+        Dim changed = False
+        For i = 0 To Names.Length - 1
+            If Bound(i) AndAlso String.Equals(devices(i), oldId, StringComparison.OrdinalIgnoreCase) Then devices(i) = newId : changed = True
+        Next
+        Return changed
+    End Function
+
     Public Function SameAs(other As SeatMenuWheel) As Boolean
         Return other IsNot Nothing AndAlso Format() = other.Format()
     End Function

@@ -45,7 +45,8 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   `launcher/bin/Release/net10.0-windows/win-x64` (tools/build.ps1 stages its payload). Lab options:
   `--stop-after <s>`, `--window 1280x720` (the flat screen's size), `--stereo` / `--flat` (head-tracked 3D or the
   virtual screen, whatever the saved 3D setting; 3D renders at the headset's per-eye size times the render scale),
-  `--diagnostics` (with `XR timing` every 5 s), `--render-scale <50-150>`, `--fov <70-100>` / `--helmet-view --fov <50-100>` (the 3D field of view: the game
+  `--diagnostics` (with `XR timing` every 5 s), `--vr-screen <distance>,<size>` (Graphics > VR screen for this session only:
+1.5-6 m in 0.5 m steps, 50-200 % in 10 % steps, e.g. `4.5,120`), `--render-scale <50-150>`, `--fov <70-100>` / `--helmet-view --fov <50-100>` (the 3D field of view: the game
   renders that share of the eye size and the eyes' views are cropped to match), `--quality game|vrultra|vrhigh|vrbalanced|vrperformance|vrpotato`
   (Graphics > Quality for this session only), `--flat-views none|car|cinematic|car,cinematic` (per-part 3D for this session only: nose and chase cameras, replays'
   TV cameras), `--steady-camera on|off` (the game's own G-force camera movement and shakes off in VR, for this session

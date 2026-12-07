@@ -261,7 +261,7 @@ Public NotInheritable Class DrivingControlsForm
             Dim bound = model.Bindings.Where(Function(b) b.Action = action).OrderBy(Function(b) Not b.Keyboard).ToArray()
             For Each binding In If(bound.Length = 0, New DrivingBinding() {Nothing}, bound)
                 Dim row As New ListViewItem(DrivingControls.Label(action)) With {.Name = action, .Tag = binding}
-                Dim reached = binding Is Nothing OrElse presets.Count = 0 OrElse presets.Has(binding.DeviceType)
+                Dim reached = binding Is Nothing OrElse presets.Count = 0 OrElse presets.Has(binding.DeviceType) OrElse SessionPresets.CanAdd(binding.DeviceType)
                 row.SubItems.Add(If(binding Is Nothing, "F1 2020's binding", binding.Device & If(reached, "", " (no F1 2020 preset)")))
                 row.SubItems.Add(If(binding Is Nothing, "—", DrivingCapture.InputDescription(binding)))
                 row.SubItems.Add(If(binding Is Nothing OrElse binding.Keyboard, "—", binding.DeadZone.ToString("P0", CultureInfo.CurrentCulture)))
@@ -280,11 +280,20 @@ Public NotInheritable Class DrivingControlsForm
         UpdateSelection()
     End Sub
 
-    ' Devices F1 2020 has no preset for: their bindings can't reach the game (SessionPresets.Unmatched).
+    ' Devices F1 2020 has no preset for: a session adds one for a DirectInput device with bindings here
+    ' (SessionPresets.AddedPreset); one with force feedback only keeps F1 2020's default (SessionPresets.Unmatched).
     Private Sub UpdatePresetNote()
-        Dim missing = If(presets.Count = 0, Array.Empty(Of String)(), model.Devices().Where(Function(d) Not presets.Has(d.Type)).Select(Function(d) d.Name).ToArray())
-        presetNote.Text = If(missing.Length = 0, "", "F1 2020 has no preset of its own for " & String.Join(", ", missing) & ", so sessions can't apply its bindings yet; F1 2020 uses its default for that device.")
-        presetNote.Visible = missing.Length > 0
+        Dim notes As New List(Of String)
+        If presets.Count > 0 Then
+            Dim own = model.Devices().Where(Function(d) Not presets.Has(d.Type)).ToArray()
+            Dim added = own.Where(Function(d) SessionPresets.CanAdd(d.Type) AndAlso model.Bindings.Any(Function(b) String.Equals(b.DeviceType, d.Type, StringComparison.OrdinalIgnoreCase))).
+                Select(Function(d) d.Name).Distinct().ToArray()
+            Dim missing = own.Select(Function(d) d.Name).Distinct().Except(added).ToArray()
+            If added.Length > 0 Then notes.Add("F1 2020 has no preset of its own for " & String.Join(", ", added) & ", so sessions add one with the actions bound here; actions not bound here don't work on it.")
+            If missing.Length > 0 Then notes.Add("F1 2020 has no preset of its own for " & String.Join(", ", missing) & " and uses its default for it; bind its controls here, and sessions add one with them.")
+        End If
+        presetNote.Text = String.Join(" ", notes)
+        presetNote.Visible = notes.Count > 0
     End Sub
 
     Private Sub UpdateSelection()
@@ -587,7 +596,9 @@ Public NotInheritable Class ForceFeedbackForm
         updating = False
         ShowValues(If(saved, Stock(wheel.Type, wheel.Name)))
         Dim reached = presets.Count = 0 OrElse presets.Has(wheel.Type)
-        note.Text = If(Not reached, "F1 2020 has no preset of its own for this wheel, so sessions can't apply these values yet.",
+        Dim bound = model.Bindings.Any(Function(b) String.Equals(b.DeviceType, wheel.Type, StringComparison.OrdinalIgnoreCase))
+        note.Text = If(Not reached, If(SessionPresets.CanAdd(wheel.Type) AndAlso bound, "F1 2020 has no preset of its own for this wheel, so sessions add one with its bindings and these values.",
+                                       "F1 2020 has no preset of its own for this wheel: once its controls are bound here, sessions add one with them and these values."),
                        If(presets.StockFeedback(wheel.Type) Is Nothing, "F1 2020's preset for this wheel has no force feedback values; it uses its own defaults.",
                           "F1 2020's preset values: " & Describe(Stock(wheel.Type, wheel.Name)) & "."))
         useBox.Enabled = True

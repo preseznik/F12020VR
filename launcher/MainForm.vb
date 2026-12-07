@@ -43,6 +43,9 @@ Partial Public Class MainForm
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
     Private hudDistance As ValueSlider
     Private hudSize As ValueSlider
+    ' Graphics > VR screen: distance in 0.5 m steps, size in 10 % steps (LauncherSettings.VrScreenDistanceCm, VrScreenSize).
+    Private screenDistance As ValueSlider
+    Private screenSize As ValueSlider
     Private hudUp As ValueSlider
     Private hudRight As ValueSlider
     ' The Controls tab (ControlsTab.vb).
@@ -381,7 +384,24 @@ Partial Public Class MainForm
         LauncherLayout.StyleChoice(windowChoice, Me)
         LauncherLayout.Field(section, "Game window", windowChoice)
         section.Controls.Add(Info("VrWindowNote", "On the flat virtual screen F1 2020 runs in a window of this size. Your display settings come back when the game closes."))
+        Dim distanceLabels = Enumerable.Range(LauncherSettings.MinScreenDistanceCm \ 50, (LauncherSettings.MaxScreenDistanceCm - LauncherSettings.MinScreenDistanceCm) \ 50 + 1).
+            Select(Function(halves) (halves / 2.0).ToString("0.#", Globalization.CultureInfo.CurrentCulture) & " m").ToArray()
+        screenDistance = New ValueSlider("VrScreenDistance", LauncherSettings.MinScreenDistanceCm \ 50, LauncherSettings.MaxScreenDistanceCm \ 50, ScreenDistanceStep(settings), valueLabels:=distanceLabels, recommendedValue:=6)
+        LauncherLayout.Field(section, "Distance", screenDistance)
+        Dim sizeLabels = Enumerable.Range(LauncherSettings.MinScreenSize \ 10, (LauncherSettings.MaxScreenSize - LauncherSettings.MinScreenSize) \ 10 + 1).
+            Select(Function(tens) (tens * 10).ToString(Globalization.CultureInfo.CurrentCulture) & " %").ToArray()
+        screenSize = New ValueSlider("VrScreenSize", LauncherSettings.MinScreenSize \ 10, LauncherSettings.MaxScreenSize \ 10, ScreenSizeStep(settings), valueLabels:=sizeLabels, recommendedValue:=10)
+        LauncherLayout.Field(section, "Size", screenSize)
+        section.Controls.Add(Info("VrScreenNote", "Where the virtual screen with menus, loading screens and the Toggle VR view appears in front of your seat: 1.5 to 6 m away, 3 m by default. Size 100 % makes it as wide as it is far away (about 53°), so it keeps its size at any distance; 200 % fills about 90° of your view."))
     End Sub
+
+    Private Shared Function ScreenDistanceStep(value As LauncherSettings) As Integer
+        Return Math.Clamp(value.VrScreenDistanceCm \ 50, LauncherSettings.MinScreenDistanceCm \ 50, LauncherSettings.MaxScreenDistanceCm \ 50)
+    End Function
+
+    Private Shared Function ScreenSizeStep(value As LauncherSettings) As Integer
+        Return Math.Clamp(value.VrScreenSize \ 10, LauncherSettings.MinScreenSize \ 10, LauncherSettings.MaxScreenSize \ 10)
+    End Function
 
     ' Graphics > Quality settings (DIRT3VR's VR quality): F1 2020's own options for VR sessions only. The graphics file
     ' is journaled and put back after the session; options left on Game setting keep the game's own. The preset picker
@@ -764,6 +784,7 @@ Partial Public Class MainForm
         End Try
         ShowRuntimeFile()
         windowChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrWindowSizes, (value.VrWindowWidth, value.VrWindowHeight)))
+        screenDistance.Value = ScreenDistanceStep(value) : screenSize.Value = ScreenSizeStep(value)
         stereo.Checked = value.VrStereo : vr3dCarViews.Checked = value.Vr3dCarViews : vr3dCinematic.Checked = value.Vr3dCinematic
         steadyCamera.Checked = value.VrSteadyCamera : skipVideos.Checked = value.SkipIntroVideos
         lighterReflections.Checked = value.LighterReflections : sharedOncePerPair.Checked = value.SharedOncePerPair
@@ -815,6 +836,7 @@ Partial Public Class MainForm
         settings.SteamRuntimeManifest = steamManifest : settings.VdxrRuntimeManifest = vdxrManifest : settings.OtherRuntimeManifest = otherManifest
         Dim chosen = LauncherSettings.VrWindowSizes(Math.Max(0, windowChoice.SelectedIndex))
         settings.VrWindowWidth = chosen.Width : settings.VrWindowHeight = chosen.Height
+        settings.VrScreenDistanceCm = screenDistance.Value * 50 : settings.VrScreenSize = screenSize.Value * 10
         settings.VrStereo = stereo.Checked
         settings.Vr3dCarViews = vr3dCarViews.Checked : settings.Vr3dCinematic = vr3dCinematic.Checked
         settings.VrSteadyCamera = steadyCamera.Checked
@@ -913,12 +935,53 @@ Partial Public Class MainForm
         End If
     End Sub
 
+    ' Before Launch and Launch VR (ControllerCheck.vb): a wheel Windows re-registered takes its bindings and buttons, and a
+    ' bound controller that isn't connected is named before the game starts without it. Proceed False: the player
+    ' cancelled (the notice says so). Note: what to put before the launch's own notice. Public for the launcher tests.
+    Public Function CheckControllers(vr As Boolean) As (Proceed As Boolean, Note As String)
+        Dim driving = DrivingControls.TryLoad(context)
+        Dim drivingUsed = driving IsNot Nothing AndAlso driving.Applies AndAlso (settings.LaunchMode <> "normal" OrElse driving.NormalLaunch)
+        Dim bound = If(drivingUsed, ControllerCheck.Bound(driving), Enumerable.Empty(Of ControllerCheck.Device)()).Concat(controlsTab.ButtonDevices(vr)).ToList()
+        Dim wheelIds = If(vr, controlsTab.WheelDeviceIds().ToList(), New List(Of String))
+        If bound.Count = 0 Then Return (True, "")
+        Dim connected = ControllerCheck.ListDevices(context, Handle)
+        If connected Is Nothing Then Return (True, "")
+        Dim result = ControllerCheck.Resolve(bound, connected, wheelIds)
+        Dim note = ""
+        If result.Moves.Count > 0 Then
+            Dim moved As New List(Of String)
+            If drivingUsed AndAlso ControllerCheck.Apply(driving, result.Moves) Then
+                driving.Save(context)
+                moved.AddRange(result.Moves.Values.Select(Function(d) d.Name).Where(Function(name) driving.Bindings.Any(Function(b) b.Device = name)))
+            End If
+            moved.AddRange(controlsTab.Retarget(result.Moves))
+            ReadSettings() : settings.Save(context) : RememberSavedSettings()
+            If moved.Count > 0 Then note = "Now using " & String.Join(", ", moved.Distinct()) & ": Windows gave it a new identity since it was bound. "
+        End If
+        If result.Missing.Count = 0 Then Return (True, note)
+        Dim names = result.Missing.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+        If Not settings.WarnMissingControllers Then
+            Return (True, note & "Not connected: " & String.Join(", ", names) & ". Launching without " & If(names.Count = 1, "it", "them") & "; Controls > Controllers can turn this warning back on. ")
+        End If
+        Dim answer = ControllerCheck.Ask(Me, names)
+        If Not answer.Launch Then
+            notice.Text = note & "Launch cancelled. Connect the controller, then launch again."
+            Return (False, "")
+        End If
+        If Not answer.DontAsk Then Return (True, note)
+        controlsTab.WarnMissingControllers = False
+        ReadSettings() : settings.Save(context) : RememberSavedSettings()
+        Return (True, note & "The warning about controllers that aren't connected is off now; Controls > Controllers turns it back on. ")
+    End Function
+
     ' Normal Launch with game changes (ProJict 8f2c8569): the same session process as Launch VR, in desktop mode, so the
     ' game's files come back when it closes, even if this window was closed meanwhile.
     Private Sub LaunchDesktopSession()
         settings.Save(context)
         context.ValidateGame() : context.RequireClosed()
         If SessionActive Then Throw New IOException("A session is already running.")
+        Dim check = CheckControllers(False)
+        If Not check.Proceed Then Return
         Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False, .CreateNoWindow = True}
         For Each item In {"--launch", "--quiet", "--desktop", "--game", context.GameRoot}
             start.ArgumentList.Add(item)
@@ -926,7 +989,7 @@ Partial Public Class MainForm
         sessionProcess = Process.Start(start)
         If sessionProcess Is Nothing Then Throw New IOException("F1 2020 could not start.")
         monitor = Nothing
-        notice.Text = "F1 2020 is starting with F12020VR's game changes. Its original files come back when the game closes."
+        notice.Text = check.Note & "F1 2020 is starting with F12020VR's game changes. Its original files come back when the game closes."
         sessionWatch.Start()
         RefreshState()
     End Sub
@@ -935,6 +998,8 @@ Partial Public Class MainForm
         ReadSettings() : settings.Save(context) : RememberSavedSettings()
         context.ValidateGame() : context.RequireClosed()
         If SessionActive Then Throw New IOException("A VR session is already running.")
+        Dim check = CheckControllers(True)
+        If Not check.Proceed Then Return
         Dim wheelNote = controlsTab.Commit()
         Dim start As New ProcessStartInfo(Environment.ProcessPath) With {.UseShellExecute = False}
         ' --confirm-addons: the session process asks before turning off an OpenXR add-on that stops VR (Disable and retry).
@@ -950,7 +1015,7 @@ Partial Public Class MainForm
                                           notice.Text = If(result.WindowReady, If(renderer <> "", renderer, "F1 2020 is running in a VR session. Its original files come back as soon as the game closes, even if you close this window."), result.Message)
                                           RefreshState()
                                       End Sub
-        notice.Text = "Starting the VR session…" & wheelNote
+        notice.Text = check.Note & "Starting the VR session…" & wheelNote
         sessionWatch.Start()
         RefreshState()
     End Sub

@@ -44,6 +44,9 @@ F12020VR requires your own copy of F1 2020. No game files or saves are included.
   flashbacks for that session only; your F1 2020 settings stay as they are.
 - **Controls → Driving** binds your keys, controller, wheel, pedals and
   shifter, calibrates them and sets force feedback, instead of F1 2020's menus.
+  A device F1 2020 has no preset for gets one with your bindings for the
+  session. Launching names a bound device that isn't connected, and follows a
+  wheel Windows gave a new identity (another USB port, a driver update).
 - **Controls → Driving → Controller rumble** makes F1 2020's Xbox controller
   rumble stronger and adds engine and braking rumble made from the game's UDP
   telemetry. Sessions turn the telemetry on for themselves and put your setting
@@ -59,7 +62,8 @@ F12020VR requires your own copy of F1 2020. No game files or saves are included.
    system default follows your headset software). **Settings → Headset check**
    tests it without the game.
 3. Click **Launch VR** and sit as you drive. Menus and loading screens appear
-   on a flat screen in front of you; races are in head-tracked 3D.
+   on a flat screen in front of you (**Graphics → VR screen** sets its distance
+   and size); races are in head-tracked 3D.
 4. In the game:
    - **F11** recentres the view (**Controls → VR**; a controller or wheel
      button can do it too).

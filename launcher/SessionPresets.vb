@@ -10,8 +10,11 @@ Imports System.Xml
 ' file: every <ActionMap> in it (a wheel base's file holds one per rim) gets the launcher's bindings in place of those
 ' actions' stock inputs, and <ForceFeedback> the launcher's values. Only those parts change; every other byte of the
 ' file stays (seven stock files are not well-formed XML, which F1 2020's own parser accepts). SessionFiles journals the
-' files and restores them after the game closes. A device F1 2020 has no preset for keeps F1 2020's default for it and
-' is named in session.txt. Takes DIRT3VR's launcher/SessionActionMaps.vb (8b14acf) approach; F1 2020's files differ.
+' files and restores them after the game closes. A DirectInput wheel, pedal set or shifter F1 2020 has no preset for
+' gets one added for the session (f12020vr_<pidvid>.xml: the launcher's bindings and force feedback only), which the
+' loader reads like its own files (docs/research/driving-controls.md); restore deletes it. A device with force feedback
+' but no bindings keeps F1 2020's default for it (an added preset would drop the default's bindings) and is named in
+' session.txt. Takes DIRT3VR's launcher/SessionActionMaps.vb (8b14acf) approach; F1 2020's files differ.
 Public NotInheritable Class SessionPresets
     Public Const MaxFiles As Integer = 512
     Public Const MaxFileBytes As Integer = 1048576
@@ -24,6 +27,8 @@ Public NotInheritable Class SessionPresets
         Public Property Applied As Byte()
         Public Property Actions As Integer
         Public Property Feedback As Boolean
+        ' A preset the session adds (no Original): restore deletes it.
+        Public Property Added As Boolean
     End Class
 
     Public ReadOnly Property Files As New List(Of PresetFile)
@@ -33,6 +38,9 @@ Public NotInheritable Class SessionPresets
     Private Shared ReadOnly DeviceTag As New Regex("<Device\s+name=""[^""<>]{1,64}""\s+typeid=""(?<type>[^""<>]{1,64})""", RegexOptions.CultureInvariant)
     Private Shared ReadOnly MapBlock As New Regex("(?<open><ActionMap\b[^>]*>)(?<body>.*?)(?<indent>[ \t]*)</ActionMap>", RegexOptions.CultureInvariant Or RegexOptions.Singleline)
     Private Shared ReadOnly FeedbackBlock As New Regex("<ForceFeedback>(?<body>.*?)</ForceFeedback>", RegexOptions.CultureInvariant Or RegexOptions.Singleline)
+    ' A DirectInput product GUID, as F1 2020's wheel and pedal presets name their device ({PIDVID-0000-0000-0000-PIDVID}).
+    Private Shared ReadOnly DirectInputType As New Regex("\A\{[0-9A-Fa-f]{8}-0000-0000-0000-504944564944\}\z", RegexOptions.CultureInvariant)
+    Public Const AddedPrefix As String = "f12020vr_"
     Private Shared ReadOnly SafeFileName As New Regex("\A[A-Za-z0-9_\-.]{1,96}\.xml\z", RegexOptions.CultureInvariant Or RegexOptions.IgnoreCase)
     ' F1 2020's own <ForceFeedback> element names; the game reads Understeer as both UnderstearEnhance (its files' spelling)
     ' and UndersteerEnhance.
@@ -53,14 +61,49 @@ Public NotInheritable Class SessionPresets
         Dim byType = Index(folder)
         For Each device In controls.Devices()
             Dim file As (Name As String, Bytes As Byte()) = Nothing
-            If Not byType.TryGetValue(device.Type, file) Then result.Unmatched.Add(device.Name) : Continue For
             Dim bindings = controls.Bindings.Where(Function(b) String.Equals(b.DeviceType, device.Type, StringComparison.OrdinalIgnoreCase)).
                 GroupBy(Function(b) b.Action).Select(Function(g) g.First()).ToList()
             Dim feedback = controls.FeedbackFor(device.Type)
-            result.Files.Add(New PresetFile With {.Name = file.Name, .Device = device.Name, .Original = file.Bytes, .Applied = Rewrite(file.Bytes, bindings, feedback),
-                                                  .Actions = bindings.Count, .Feedback = feedback IsNot Nothing})
+            If byType.TryGetValue(device.Type, file) Then
+                result.Files.Add(New PresetFile With {.Name = file.Name, .Device = device.Name, .Original = file.Bytes, .Applied = Rewrite(file.Bytes, bindings, feedback),
+                                                      .Actions = bindings.Count, .Feedback = feedback IsNot Nothing})
+            ElseIf CanAdd(device.Type) AndAlso bindings.Count > 0 Then
+                Dim added = AddedPreset(device.Type, device.Name)
+                result.Files.Add(New PresetFile With {.Name = added.Name, .Device = device.Name, .Applied = Rewrite(added.Bytes, bindings, feedback),
+                                                      .Actions = bindings.Count, .Feedback = feedback IsNot Nothing, .Added = True})
+            Else
+                result.Unmatched.Add(device.Name)
+            End If
         Next
         Return result
+    End Function
+
+    ' Whether a session can add a preset for a device F1 2020 has none for: DirectInput wheels, pedals and shifters
+    ' (keyboard, Xbox and PlayStation pads always have F1 2020's own).
+    Public Shared Function CanAdd(type As String) As Boolean
+        Return type IsNot Nothing AndAlso DirectInputType.IsMatch(type)
+    End Function
+
+    ' The preset a session adds for a DirectInput device without one, before the bindings go in: the layout of F1 2020's
+    ' own pedal presets (one action map, priority 5), named after the device's PIDVID, and no force feedback values (the
+    ' game's defaults, as for its Simucube presets) unless the launcher sets them. ASCII only, CRLF as the stock files.
+    Public Shared Function AddedPreset(type As String, deviceName As String) As (Name As String, Bytes As Byte())
+        If Not CanAdd(type) Then Throw New ArgumentException("Not a DirectInput product GUID.", NameOf(type))
+        Dim id = AddedPrefix & type.Substring(1, 8).ToLowerInvariant()
+        Dim shown As New StringBuilder()
+        For Each c In If(deviceName, "")
+            If shown.Length < 64 AndAlso c >= " "c AndAlso c <= "~"c AndAlso c <> """"c AndAlso c <> "<"c AndAlso c <> ">"c AndAlso c <> "&"c Then shown.Append(c)
+        Next
+        Dim display = If(shown.ToString().Trim() = "", "DirectInput device", shown.ToString().Trim())
+        Dim text = "<!-- Added by F12020VR for one session: F1 2020 has no preset of its own for this device. The launcher's driving controls; removed when the game closes. -->" & vbCrLf &
+                   "<Device name=""" & id & """ typeid=""" & type.ToUpperInvariant() & """ display=""" & display & """>" & vbCrLf &
+                   "    <ActionMaps>" & vbCrLf &
+                   "        <ActionMap actionMapName=""" & id & """ deviceName=""" & type.ToUpperInvariant() & """ deviceDisplayKey=""" & display & """ priority=""5"">" & vbCrLf &
+                   "        </ActionMap>" & vbCrLf &
+                   "    </ActionMaps>" & vbCrLf &
+                   "</Device>" & vbCrLf
+        Check(text)
+        Return (id & ".xml", Encoding.ASCII.GetBytes(text))
     End Function
 
     ' The preset files by typeid (keyboard, xinput_pad, a DirectInput product GUID); the first file wins on a repeat,
@@ -181,7 +224,7 @@ Public NotInheritable Class SessionPresets
     ' session.txt's driving_controls line.
     Public Function Describe() As String
         If Files.Count = 0 AndAlso Unmatched.Count = 0 Then Return "none"
-        Dim parts = Files.Select(Function(f) f.Name & " (" & f.Device & ": " & f.Actions.ToString(CultureInfo.InvariantCulture) & " actions" & If(f.Feedback, ", force feedback", "") & ")").ToList()
+        Dim parts = Files.Select(Function(f) f.Name & " (" & f.Device & ": " & f.Actions.ToString(CultureInfo.InvariantCulture) & " actions" & If(f.Feedback, ", force feedback", "") & If(f.Added, ", added", "") & ")").ToList()
         If Unmatched.Count > 0 Then parts.Add("no F1 2020 preset: " & String.Join(", ", Unmatched))
         Return String.Join("; ", parts)
     End Function

@@ -87,6 +87,7 @@ Public NotInheritable Class ControllerPresets
     Public Function Describe(device As DrivingInput.Device) As String
         If byType.Count = 0 Then Return "F1 2020's presets could not be read."
         Dim preset = PresetFor(device)
-        Return If(preset = "", "F1 2020 has no preset of its own for this device.", "F1 2020 preset: " & preset & ".")
+        If preset <> "" Then Return "F1 2020 preset: " & preset & "."
+        Return "F1 2020 has no preset of its own for this device." & If(SessionPresets.CanAdd(device.Product), " Sessions add one with its bindings from Controls > Driving.", "")
     End Function
 End Class

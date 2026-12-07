@@ -14,6 +14,8 @@ VR
   3D, and the nose and chase cameras and replays' TV cameras are 3D or flat as you choose (**Launcher → Session → 3D
   views**). The **Toggle VR** key (F12) or a controller, wheel or button-box button switches between 3D and the flat
   screen at any time.
+- **The flat screen's distance and size** (**Graphics → VR screen**): 1.5 to 6 m away and 50 to 200 % (at 100 % as wide
+  as it is far away; 3 m by default).
 - **Recentering** with F11 or a controller, wheel or button-box button, with a level horizon.
 - **The HUD on its own panel** in 3D, placed by distance, size, height and sideways offset.
 - **Seat and HUD menu in the headset** (Tab or the left-stick click): keyboard, Xbox controller and wheel buttons.
@@ -45,7 +47,11 @@ Driving
   racing line, damage and flashbacks, for the session only; your F1 2020 profile is never written.
 - **Driving controls in the launcher** (**Controls → Driving**): bindings for keys, controllers, wheels, pedals and
   shifters, a binding wizard, presets, calibration, F1 2020's force feedback values per wheel and live input. Sessions
-  write them into F1 2020's own presets and put those back afterwards.
+  write them into F1 2020's own presets and put those back afterwards; a wheel, pedal set or shifter F1 2020 has no
+  preset for gets one with your bindings for the session.
+- **Controllers at launch**: Launch VR and Launch name a bound controller, wheel or pedal set that isn't connected
+  (**Launch anyway**, **Cancel launch**, **Don't ask again**), and follow a wheel Windows gave a new identity (another
+  USB port, a driver update), bindings and buttons included.
 - **Cockpit steering wheel Follow**: the cockpit wheel and hands turn with your wheel, degree for degree, up to F1
   2020's 180°.
 - **Controller rumble** (**Controls → Driving**): F1 2020's own Xbox controller rumble up to four times stronger (300% by

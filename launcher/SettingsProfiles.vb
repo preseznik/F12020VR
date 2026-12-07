@@ -27,6 +27,8 @@ Public Class ProfileValues
     Public Property VrGraphicsQuality As New Dictionary(Of String, String)
     Public Property VrWindowWidth As Integer = 1920
     Public Property VrWindowHeight As Integer = 1080
+    Public Property VrScreenDistanceCm As Integer = 300
+    Public Property VrScreenSize As Integer = 100
     Public Property RecenterKey As Integer = RecenterShortcut.DefaultKey
     Public Property RecenterModifiers As Integer
     Public Property RecenterKeepLevel As Boolean = True
@@ -63,7 +65,7 @@ Public Class ProfileValues
             .VrSteadyCamera = value.VrSteadyCamera, .CockpitWheel = value.CockpitWheel, .VrRenderScale = value.VrRenderScale, .VrFieldOfView = value.VrFieldOfView, .VrHelmetView = value.VrHelmetView,
             .VrAntiAliasing = value.VrAntiAliasing, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair,
             .VrGraphicsQuality = New Dictionary(Of String, String)(value.VrGraphicsQuality),
-            .VrWindowWidth = value.VrWindowWidth, .VrWindowHeight = value.VrWindowHeight,
+            .VrWindowWidth = value.VrWindowWidth, .VrWindowHeight = value.VrWindowHeight, .VrScreenDistanceCm = value.VrScreenDistanceCm, .VrScreenSize = value.VrScreenSize,
             .RecenterKey = value.RecenterKey, .RecenterModifiers = value.RecenterModifiers, .RecenterKeepLevel = value.RecenterKeepLevel,
             .ToggleVrKey = value.ToggleVrKey, .ToggleVrModifiers = value.ToggleVrModifiers,
             .LaunchMode = value.LaunchMode, .DirectTrack = value.DirectTrack, .DirectWeather = value.DirectWeather, .DirectDriver = value.DirectDriver,
@@ -84,6 +86,7 @@ Public Class ProfileValues
         result.VrAntiAliasing = If(VrAntiAliasing, "cmaa2") : result.LighterReflections = LighterReflections : result.SharedOncePerPair = SharedOncePerPair
         result.VrGraphicsQuality = New Dictionary(Of String, String)(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         result.VrWindowWidth = VrWindowWidth : result.VrWindowHeight = VrWindowHeight
+        result.VrScreenDistanceCm = VrScreenDistanceCm : result.VrScreenSize = VrScreenSize
         result.RecenterKey = RecenterKey : result.RecenterModifiers = RecenterModifiers : result.RecenterKeepLevel = RecenterKeepLevel
         result.ToggleVrKey = ToggleVrKey : result.ToggleVrModifiers = ToggleVrModifiers
         result.LaunchMode = If(LaunchMode, "normal") : result.DirectTrack = If(DirectTrack, "melbourne") : result.DirectWeather = If(DirectWeather, "clear")

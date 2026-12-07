@@ -32,7 +32,8 @@ inline std::wstring EnvironmentPath(const wchar_t* variable) {
 }
 
 // The screen's size and distance in metres (F12020VR_SCREEN="width distance"), within the angular bounds of a seated
-// screen: 1-6 m wide, 1-10 m away, at most 110 degrees wide. Default 3 m wide at 3 m (DIRT3VR's seated screen).
+// screen: 0.5-12 m wide, 1-10 m away, at most 110 degrees wide. Default 3 m wide at 3 m (DIRT3VR's seated screen). The
+// launcher's Graphics > VR screen sets 1.5-6 m away (GRID Autosport VR's range) and 50-200 % of the distance wide.
 struct Placement {
     float width=3.f,distance=3.f;
     static bool Parse(std::string_view text,Placement& output) {
@@ -42,7 +43,7 @@ struct Placement {
         if(first.ec!=std::errc{} || first.ptr==end || *first.ptr!=' ') return false;
         const auto second=std::from_chars(first.ptr+1,end,value.distance);
         if(second.ec!=std::errc{} || second.ptr!=end) return false;
-        if(!std::isfinite(value.width) || !std::isfinite(value.distance) || value.width<1.f || value.width>6.f ||
+        if(!std::isfinite(value.width) || !std::isfinite(value.distance) || value.width<.5f || value.width>12.f ||
            value.distance<1.f || value.distance>10.f || 2.f*std::atan(value.width/(2.f*value.distance))>1.92f) return false;
         output=value; return true;
     }

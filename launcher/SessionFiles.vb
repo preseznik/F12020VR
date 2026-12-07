@@ -7,7 +7,8 @@ Imports System.Xml
 ' session files:
 '   - <game>\d3d11.dll: absent before a session (another mod's d3d11.dll is refused), the package's proxy during it;
 '   - Documents\My Games\F1 2020\hardwaresettings\hardware_settings_config.xml: the session's display attributes;
-'   - <game>\actionmaps\<device>.xml: the device presets with the launcher's driving controls (SessionPresets.vb).
+'   - <game>\actionmaps\<device>.xml: the device presets with the launcher's driving controls (SessionPresets.vb), and
+'     f12020vr_<pidvid>.xml added for a DirectInput device F1 2020 has no preset for (deleted on restore).
 Public Class GraphicsChange
     Public Property Element As String = ""
     Public Property Attribute As String = ""
@@ -43,6 +44,8 @@ Public Class PresetChange
     Public Property Name As String = ""
     Public Property OriginalHash As String = ""
     Public Property AppliedHash As String = ""
+    ' Added by the session (no original, no backup): restore deletes it while it still holds the session's version.
+    Public Property Added As Boolean
 End Class
 
 ' Recovery restored what it could; these files changed outside F12020VR and were left as they are.
@@ -262,7 +265,11 @@ Public Class SessionFiles
         For Each item In presetFiles
             Dim target = PresetPath(item.Name)
             SafeFiles.NoLinks(target)
-            If Not File.Exists(target) OrElse SafeFiles.Hash(target) <> SafeFiles.HashBytes(item.Original) Then Throw New IOException("F1 2020's " & item.Name & " changed while the session was being prepared. No files were changed.")
+            If item.Added Then
+                If File.Exists(target) Then Throw New IOException("F1 2020's actionmaps folder already holds " & item.Name & ", the preset F12020VR adds for " & item.Device & " during a session. Remove it, then launch again. No files were changed.")
+            ElseIf Not File.Exists(target) OrElse SafeFiles.Hash(target) <> SafeFiles.HashBytes(item.Original) Then
+                Throw New IOException("F1 2020's " & item.Name & " changed while the session was being prepared. No files were changed.")
+            End If
         Next
         If labFile IsNot Nothing Then
             SafeFiles.NoLinks(LabFilePath)
@@ -281,7 +288,7 @@ Public Class SessionFiles
         Dim journal As New SessionJournal With {.GameRoot = context.GameRoot, .ProxyHash = proxyHash, .ProxyName = proxyName, .GraphicsReadOnly = SafeFiles.IsReadOnly(context.GraphicsPath), .GraphicsOriginalHash = SafeFiles.HashBytes(original),
                                                 .LabFileHash = If(labFile Is Nothing, "", SafeFiles.HashBytes(labFile))}
         For Each item In presetFiles
-            journal.Presets.Add(New PresetChange With {.Name = item.Name, .OriginalHash = SafeFiles.HashBytes(item.Original), .AppliedHash = SafeFiles.HashBytes(item.Applied)})
+            journal.Presets.Add(New PresetChange With {.Name = item.Name, .OriginalHash = If(item.Added, "", SafeFiles.HashBytes(item.Original)), .AppliedHash = SafeFiles.HashBytes(item.Applied), .Added = item.Added})
         Next
         For Each item In changes
             Dim node = GraphicsXml.Find(document, item.Element)
@@ -296,7 +303,7 @@ Public Class SessionFiles
         SafeFiles.NoLinks(Folder)
         Directory.CreateDirectory(Folder)
         SafeFiles.WriteAtomic(graphicsBackup, original)
-        For Each item In presetFiles
+        For Each item In presetFiles.Where(Function(f) Not f.Added)
             SafeFiles.WriteAtomic(PresetBackup(item.Name), item.Original)
         Next
         SafeFiles.SaveJson(JournalPath, journal)
@@ -355,11 +362,17 @@ Public Class SessionFiles
                 If SafeFiles.Hash(LabFilePath) = journal.LabFileHash Then File.Delete(LabFilePath) Else conflicts.Add(LabFilePath)
             End If
         End If
-        ' The device presets: a file that still holds the session's version gets its original back.
+        ' The device presets: a file that still holds the session's version gets its original back, or goes when the
+        ' session added it.
         For Each item In journal.Presets
             Dim target = PresetPath(item.Name), backup = PresetBackup(item.Name)
             SafeFiles.NoLinks(target) : SafeFiles.NoLinks(backup)
             Dim current = If(File.Exists(target), SafeFiles.Hash(target), "")
+            If item.Added Then
+                If current = "" Then Continue For
+                If current = item.AppliedHash Then File.Delete(target) Else conflicts.Add(target)
+                Continue For
+            End If
             If current = item.OriginalHash Then Continue For
             If current <> "" AndAlso current <> item.AppliedHash Then conflicts.Add(target) : Continue For
             If Not File.Exists(backup) OrElse SafeFiles.Hash(backup) <> item.OriginalHash Then Throw New IOException("The backup of F1 2020's " & item.Name & " is missing or changed (" & backup & "). The journal was kept.")

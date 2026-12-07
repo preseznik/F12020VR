@@ -164,6 +164,9 @@ Public Class VrSessionOptions
     Public Property SteadyCamera As Boolean?
     ' Lab runs: Settings > Diagnostics > FPS + GPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
     Public Property PerformanceDisplay As String = ""
+    ' Lab runs: Graphics > VR screen for this session only, distance in cm and size in % (0 = the saved choices).
+    Public Property ScreenDistanceCm As Integer
+    Public Property ScreenSize As Integer
     ' Lab runs: Controls > Driving > Cockpit steering wheel for this session only ("" and 0 = the saved choices).
     Public Property CockpitWheel As String = ""
     Public Property WheelRotation As Integer
@@ -323,6 +326,7 @@ Public Class VrSession
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
             If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
             If options.PerformanceDisplay <> "" Then settings.PerformanceDisplay = options.PerformanceDisplay
+            If options.ScreenDistanceCm > 0 Then settings.VrScreenDistanceCm = options.ScreenDistanceCm : settings.VrScreenSize = options.ScreenSize
             If options.CockpitWheel <> "" Then settings.CockpitWheel = options.CockpitWheel
             If options.WheelRotation > 0 Then settings.WheelRotation = options.WheelRotation
             If options.FlatViews IsNot Nothing Then
@@ -367,7 +371,7 @@ Public Class VrSession
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
-                "performance_display=" & If(stereo, settings.PerformanceDisplay, "off"),
+                "performance_display=" & If(stereo, settings.PerformanceDisplay, "off"), "vr_screen=" & settings.ScreenEnvironment(),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & options.BenchmarkText()})
             Progress("Preparing game files…")
@@ -404,6 +408,8 @@ Public Class VrSession
             start.Environment("F12020VR_RECENTER_TILT") = If(settings.RecenterKeepLevel, "0", "1")
             ' Steady camera in VR: the game's own camera movement and shakes off, in 3D and on the virtual screen alike.
             start.Environment("F12020VR_STEADY_CAMERA") = If(settings.VrSteadyCamera, "1", "0")
+            ' Graphics > VR screen: the virtual screen's width and distance (src/screen_settings.h Placement).
+            start.Environment("F12020VR_SCREEN") = settings.ScreenEnvironment()
             ' Settings > Diagnostics > FPS + GPU usage: the headset's strip in 3D (src/screen_vr12.cpp).
             If stereo AndAlso settings.PerformanceDisplay <> "off" Then start.Environment("F12020VR_PERFORMANCE_DISPLAY") = settings.PerformanceDisplay
             ' Controls > Driving > Cockpit steering wheel: Follow turns the cockpit wheel with the real one (src/cockpit_wheel.h).

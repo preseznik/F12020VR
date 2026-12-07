@@ -16,7 +16,8 @@ Imports System.Windows.Forms
 ' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
 ' controller button would make), --lab-toggle-vr-at <seconds> (the same for Toggle VR), --driving-controls <json> (Controls > Driving's file for this session),
 ' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
-' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --lab-stop-vr-at
+' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --vr-screen
+' <distance>,<size> (Graphics > VR screen for this session: 1.5-6 m, 50-200 %), --lab-stop-vr-at
 ' <seconds> (Stop VR as the launcher's button makes it, that long after the game started) and
 ' --assists ai=85,gearbox=automatic,braking=off,abs=on,tc=off,line=corners,damage=full,flashbacks=off (Launcher >
 ' Difficulty and assists for this session, any of them).
@@ -141,6 +142,18 @@ Public Module Program
         If steady <> "" Then
             If steady <> "on" AndAlso steady <> "off" Then Throw New ArgumentException("--steady-camera takes on or off.")
             result.SteadyCamera = steady = "on"
+        End If
+        Dim screenArgument = Argument(arguments, "--vr-screen", "")
+        If screenArgument <> "" Then
+            Dim parts = screenArgument.Split(","c)
+            Dim distance As Decimal, size As Integer
+            If parts.Length <> 2 OrElse Not Decimal.TryParse(parts(0), Globalization.NumberStyles.AllowDecimalPoint, Globalization.CultureInfo.InvariantCulture, distance) OrElse
+               Not Integer.TryParse(parts(1), Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, size) OrElse
+               distance * 100D Mod 50D <> 0D OrElse distance * 100D < LauncherSettings.MinScreenDistanceCm OrElse distance * 100D > LauncherSettings.MaxScreenDistanceCm OrElse
+               size Mod 10 <> 0 OrElse size < LauncherSettings.MinScreenSize OrElse size > LauncherSettings.MaxScreenSize Then
+                Throw New ArgumentException("--vr-screen takes <distance 1.5-6 m in 0.5 m steps>,<size 50-200 % in 10 % steps>, e.g. 4.5,120.")
+            End If
+            result.ScreenDistanceCm = CInt(distance * 100D) : result.ScreenSize = size
         End If
         result.PerformanceDisplay = Argument(arguments, "--performance-display", "")
         If result.PerformanceDisplay <> "" AndAlso Not LauncherSettings.PerformanceDisplays.Contains(result.PerformanceDisplay) Then Throw New ArgumentException("--performance-display takes off, follow or fixed.")

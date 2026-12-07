@@ -249,6 +249,21 @@ Public Class LauncherSettings
     Public Property HudRight As Integer
     Public Property HudUp As Integer
 
+    ' Graphics > VR screen: the flat virtual screen (menus, loading screens, Toggle VR) 1.5-6 m away in 0.5 m steps (GRID
+    ' Autosport VR's range) and 50-200 % of that distance wide in 10 % steps, like the HUD's size. 3 m at 100 % is the
+    ' renderer's own default (src/screen_settings.h Placement).
+    Public Const MinScreenDistanceCm As Integer = 150
+    Public Const MaxScreenDistanceCm As Integer = 600
+    Public Const MinScreenSize As Integer = 50
+    Public Const MaxScreenSize As Integer = 200
+    Public Property VrScreenDistanceCm As Integer = 300
+    Public Property VrScreenSize As Integer = 100
+
+    ' F12020VR_SCREEN for the game: "width distance" in metres, invariant format.
+    Public Function ScreenEnvironment() As String
+        Return String.Format(Globalization.CultureInfo.InvariantCulture, "{0:0.00} {1:0.00}", VrScreenDistanceCm * VrScreenSize / 10000.0, VrScreenDistanceCm / 100.0)
+    End Function
+
     ' F12020VR_HUD for the game: "follow distance size right up", invariant format.
     Public Function HudEnvironment() As String
         Return String.Format(Globalization.CultureInfo.InvariantCulture, "{0} {1:0.00} {2} {3} {4}", If(HudFollow, 1, 0), HudDistanceCm / 100.0, HudSize, HudRight, HudUp)
@@ -327,6 +342,9 @@ Public Class LauncherSettings
     ' the Controls tab can name the wheel of a seat menu button in wheel.txt. Only labels depend on it.
     Public Const MaxControllerNames As Integer = 32
     Public Property ControllerNames As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+    ' Controls > Controllers: Launch and Launch VR name bound controllers that are not connected (ControllerCheck.vb).
+    ' The question's Don't ask again turns it off; the Controls tab turns it back on.
+    Public Property WarnMissingControllers As Boolean = True
 
     ' Remembers device names for the labels, the newest kept when there are too many.
     Public Sub RememberControllers(seen As IEnumerable(Of KeyValuePair(Of String, String)))
@@ -441,6 +459,8 @@ Public Class LauncherSettings
         End If
         If RumbleStrength < 100 OrElse RumbleStrength > 400 OrElse RumbleStrength Mod 10 <> 0 Then RumbleStrength = DefaultRumbleStrength
         If Not PerformanceDisplays.Contains(PerformanceDisplay) Then PerformanceDisplay = "off"
+        If VrScreenDistanceCm < MinScreenDistanceCm OrElse VrScreenDistanceCm > MaxScreenDistanceCm OrElse VrScreenDistanceCm Mod 50 <> 0 Then VrScreenDistanceCm = 300
+        If VrScreenSize < MinScreenSize OrElse VrScreenSize > MaxScreenSize OrElse VrScreenSize Mod 10 <> 0 Then VrScreenSize = 100
         If RumbleEngine < 0 OrElse RumbleEngine > 100 OrElse RumbleEngine Mod 5 <> 0 Then RumbleEngine = DefaultRumbleEngine
         If RumbleBraking < 0 OrElse RumbleBraking > 100 OrElse RumbleBraking Mod 5 <> 0 Then RumbleBraking = DefaultRumbleBraking
         If HudDistanceCm < 15 OrElse HudDistanceCm > 2000 OrElse HudSize < 10 OrElse HudSize > 200 OrElse HudRight < -100 OrElse HudRight > 100 OrElse HudUp < -100 OrElse HudUp > 60 Then

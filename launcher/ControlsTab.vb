@@ -34,6 +34,7 @@ Public NotInheritable Class ControlsTab
     Private ReadOnly wheelButtons(SeatMenuWheel.Names.Length - 1) As Button
     Private ReadOnly wheelClear(SeatMenuWheel.Names.Length - 1) As Button
     Private ReadOnly liveInput As New Button With {.Name = "LiveInput", .Text = "Live input and force feedback…", .AutoSize = True}
+    Private ReadOnly warnMissing As New CheckBox With {.Name = "WarnMissingControllers", .Text = "Warn at launch when a bound controller is not connected", .AutoSize = True}
     Private ReadOnly drivingButton As New Button With {.Name = "DrivingControls", .Text = "Driving controls…", .AutoSize = True}
     Private ReadOnly drivingSummary As New Label With {.Name = "DrivingControlsSummary", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False}
     ' Cockpit steering wheel: LauncherSettings.CockpitWheels in order; the rotation in steps of 10°.
@@ -61,6 +62,7 @@ Public NotInheritable Class ControlsTab
         toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
         recenterDevice = settings.RecenterDevice : toggleDevice = settings.ToggleVrDevice
         keepLevel.Checked = settings.RecenterKeepLevel
+        warnMissing.Checked = settings.WarnMissingControllers
         ShowCockpitWheel(settings)
         ShowRumble(settings)
         For Each item In If(settings.ControllerNames, New Dictionary(Of String, String)())
@@ -194,6 +196,8 @@ Public NotInheritable Class ControlsTab
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
         section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
+        section.Controls.Add(warnMissing)
+        section.Controls.Add(Note("WarnMissingControllersNote", "Before Launch and Launch VR, F12020VR looks for the wheels, pedals and button boxes your driving controls and buttons use. When Windows has given one a new identity (after a driver update or on another USB port), its bindings move to it by themselves. One that isn't connected is named before the game starts, so you can connect it first."))
         AddHandler liveInput.Click, Sub()
                                         Using monitor As New DrivingInputMonitor(DrivingInput.LibraryPath(context), ControllerPresets.Load(context))
                                             monitor.ShowDialog(owner)
@@ -242,6 +246,7 @@ Public NotInheritable Class ControlsTab
         settings.ToggleVrKey = toggleKey : settings.ToggleVrModifiers = toggleModifiers
         settings.RecenterDevice = recenterDevice : settings.ToggleVrDevice = toggleDevice
         settings.RecenterKeepLevel = keepLevel.Checked
+        settings.WarnMissingControllers = warnMissing.Checked
         settings.CockpitWheel = LauncherSettings.CockpitWheels(Math.Max(0, cockpitWheel.SelectedIndex))
         settings.WheelRotation = wheelRotation.Value * 10
         settings.RumbleStrength = rumbleStrength.Value * 10 : settings.RumbleEngine = rumbleEngine.Value * 5 : settings.RumbleBraking = rumbleBraking.Value * 5
@@ -254,6 +259,7 @@ Public NotInheritable Class ControlsTab
         toggleKey = settings.ToggleVrKey : toggleModifiers = settings.ToggleVrModifiers
         recenterDevice = settings.RecenterDevice : toggleDevice = settings.ToggleVrDevice
         keepLevel.Checked = settings.RecenterKeepLevel
+        warnMissing.Checked = settings.WarnMissingControllers
         ShowCockpitWheel(settings)
         ShowRumble(settings)
         UpdateLabels()
@@ -376,6 +382,40 @@ Public NotInheritable Class ControlsTab
         UpdateLabels()
         notify(If(value Is Nothing, "Controller / wheel recenter cleared.", "Recenter button set to " & value.Describe() & ".") & " Save settings or Launch VR to keep it.")
     End Sub
+
+    ' The launch's controller check (ControllerCheck): the instance GUIDs of the recenter and Toggle VR buttons and the
+    ' seat menu's wheel buttons as shown, and their move to a re-registered device. Returns what moved, for the notice.
+    Public Function ButtonDevices(vr As Boolean) As IEnumerable(Of ControllerCheck.Device)
+        If Not vr Then Return Array.Empty(Of ControllerCheck.Device)()
+        Return ControllerCheck.Bound(recenterDevice).Concat(ControllerCheck.Bound(toggleDevice)).ToList()
+    End Function
+
+    Public Function WheelDeviceIds() As IEnumerable(Of String)
+        Return wheel.DeviceIds()
+    End Function
+
+    Public Function Retarget(moves As IReadOnlyDictionary(Of String, ControllerCheck.Device)) As List(Of String)
+        Dim moved As New List(Of String)
+        Dim recentered = ControllerCheck.Apply(recenterDevice, moves)
+        If recentered IsNot recenterDevice Then recenterDevice = recentered : moved.Add(recentered.DeviceName & " (recenter button)")
+        Dim toggled = ControllerCheck.Apply(toggleDevice, moves)
+        If toggled IsNot toggleDevice Then toggleDevice = toggled : moved.Add(toggled.DeviceName & " (Toggle VR button)")
+        For Each item In moves
+            If wheel.Retarget(item.Key, item.Value.Id) Then moved.Add(item.Value.Name & " (seat menu buttons)")
+            If Not String.IsNullOrWhiteSpace(item.Value.Name) Then names(item.Value.Id) = item.Value.Name
+        Next
+        UpdateLabels() : UpdateWheelLabels()
+        Return moved
+    End Function
+
+    Public Property WarnMissingControllers As Boolean
+        Get
+            Return warnMissing.Checked
+        End Get
+        Set(value As Boolean)
+            warnMissing.Checked = value
+        End Set
+    End Property
 
     ' Public for the launcher tests; the dialog sets it after a button press.
     Public Sub SetToggleDevice(value As RecenterDeviceBinding)
