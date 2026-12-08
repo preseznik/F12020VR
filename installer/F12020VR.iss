@@ -44,6 +44,10 @@ BrowseDialogLabel=Select the F1 2020 folder containing F1_2020.exe.
 Source: "{#Stage}\F12020VR.exe"; DestDir: "{app}\F12020VR"; Flags: ignoreversion
 Source: "{#Stage}\*"; DestDir: "{app}\F12020VR"; Excludes: "\F12020VR.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; Test builds before 0.0.1's release shipped runtime-capabilities.json, which nothing reads.
+Type: files; Name: "{app}\F12020VR\runtime-capabilities.json"
+
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 

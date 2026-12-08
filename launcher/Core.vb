@@ -193,7 +193,6 @@ Public Class LauncherSettings
     ' frame rate against the headset's and the GPU's load, below the view ("follow") or below the HUD's place ("fixed").
     Public Shared ReadOnly PerformanceDisplays As String() = {"off", "follow", "fixed"}
     Public Property PerformanceDisplay As String = "off"
-    Public Property ExperimentalVrEnabled As Boolean = True
     Public Property VrRenderScale As Integer = 100
     ' The render scales the launcher offers; the headset's own maximum still applies (HeadsetResolution.EffectiveScale).
     Public Shared ReadOnly VrRenderScales As Integer() = {50, 60, 70, 80, 90, 100, 120, 150}

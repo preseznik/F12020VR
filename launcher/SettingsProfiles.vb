@@ -117,7 +117,7 @@ Public NotInheritable Class LauncherDefaults
     Public Shared Function All(current As LauncherSettings) As LauncherSettings
         Dim result As New LauncherSettings With {
             .SteamRuntimeManifest = current.SteamRuntimeManifest, .OtherRuntimeManifest = current.OtherRuntimeManifest,
-            .VdxrRuntimeManifest = current.VdxrRuntimeManifest, .ExperimentalVrEnabled = current.ExperimentalVrEnabled,
+            .VdxrRuntimeManifest = current.VdxrRuntimeManifest,
             .SeatRightMm = current.SeatRightMm, .SeatUpMm = current.SeatUpMm, .SeatForwardMm = current.SeatForwardMm, .WheelRotation = current.WheelRotation}
         For Each item In If(current.ControllerNames, New Dictionary(Of String, String)())
             result.ControllerNames(item.Key) = item.Value

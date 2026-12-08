@@ -7,54 +7,6 @@ Public Class RuntimeInfo
     Public Property Name As String = ""
 End Class
 
-Public Class RuntimeCapabilities
-    Public Property Schema As Integer
-    Public Property SupportedExeSha256 As String = ""
-    Public Property StereoVerified As Boolean
-    Public Property Runtimes As String() = {}
-    Public Property ExperimentalInteractive As Boolean
-
-    ' A manifest cannot turn an unimplemented native launch path into a VR feature.
-    Public Const StereoLaunchImplemented As Boolean = False
-    Public Const UnavailableReason As String = "VR driving is not available in this build. Use Launch for normal desktop play. Checking a runtime does not enable VR."
-    ' SteamVR is allowed for Launch VR again (#da2bcde1): the 2026-10-28 upside-down report came from a run with
-    ' GRID2VR open at the same time and was never retested alone; the renderer logs the runtime pose, recenter
-    ' reference, eye FOV and camera basis to locate any inversion.
-    Public Const SteamVrNote As String = "SteamVR is new in F12020VR: if the picture is upside down, tilted or mirrored, end the session and report it with Open logs."
-
-    Public Shared Function ExperimentalReason(context As InstallContext, settings As LauncherSettings) As String
-        If Not settings.ExperimentalVrEnabled Then Return "Enable Experimental VR in Advanced to use Launch VR."
-        Try
-            Dim capability = Read(context)
-            If Not capability.ExperimentalInteractive OrElse Not capability.Runtimes.Contains(settings.RuntimeMode) Then
-                Return "This package does not include interactive experimental VR for " & VrRuntime.Label(settings.RuntimeMode) & ". Desktop launch and runtime checks remain available."
-            End If
-        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is UnauthorizedAccessException
-            Return ex.Message
-        End Try
-        Return ""
-    End Function
-
-    Public Shared Sub RequireExperimental(context As InstallContext, settings As LauncherSettings)
-        settings.Validate()
-        Dim reason = ExperimentalReason(context, settings)
-        If reason <> "" Then Throw New IOException(reason)
-    End Sub
-
-    Public Shared Function Read(context As InstallContext) As RuntimeCapabilities
-        Dim path = IO.Path.Combine(context.PackageRoot, "runtime-capabilities.json")
-        If Not File.Exists(path) Then Return New RuntimeCapabilities()
-        Dim value = SafeFiles.ReadJson(Of RuntimeCapabilities)(path)
-        If value.Schema <> 1 OrElse Not String.Equals(value.SupportedExeSha256, InstallContext.SupportedHash, StringComparison.OrdinalIgnoreCase) OrElse value.Runtimes Is Nothing Then Throw New IOException("The runtime capability file does not match this launcher.")
-        Return value
-    End Function
-
-    Public Shared Sub RequireStereo(context As InstallContext)
-        If Not StereoLaunchImplemented Then Throw New IOException(UnavailableReason)
-        If Not Read(context).StereoVerified Then Throw New IOException(UnavailableReason)
-    End Sub
-End Class
-
 Public Module VrRuntime
     ' VDXR, SteamVR, and any other 64-bit OpenXR runtime the player browses to (#982a5c40).
     Public ReadOnly Modes As String() = {"vdxr", "steamvr", "other", "system"}

@@ -68,7 +68,7 @@ if (!$NativeOnly) {
         $files[('payload/' + $_.FullName.Substring((Resolve-Path "$dev/payload").Path.Length + 1).Replace('\','/'))] = (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
     }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText("$dev/package.json", (@{ schema = 1; version = 'development'; channel = 'Development'; builtUtc = [DateTime]::UtcNow.ToString('o'); stereoVerified = $false; files = $files } | ConvertTo-Json -Depth 4), $utf8)
+    [IO.File]::WriteAllText("$dev/package.json", (@{ schema = 1; version = 'development'; channel = 'Development'; builtUtc = [DateTime]::UtcNow.ToString('o'); files = $files } | ConvertTo-Json -Depth 4), $utf8)
     Write-Output "Development launcher: $dev/F12020VR.exe"
     if (!$SkipTests -and (Test-Path -LiteralPath "$root/tests/launcher")) {
         & dotnet run --project "$root/tests/launcher/LauncherTests.vbproj" -c Release -- --ui

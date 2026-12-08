@@ -17,16 +17,7 @@ Copy-Item -LiteralPath "$root/README.md" -Destination $stage
 Copy-Item -LiteralPath "$root/.deps/minhook/LICENSE.txt" -Destination "$stage/licenses/MinHook.txt"
 Copy-Item -LiteralPath "$root/.deps/OpenXR-SDK/LICENSE" -Destination "$stage/licenses/OpenXR/LICENSE.txt"
 Get-ChildItem -LiteralPath "$root/.deps/OpenXR-SDK/LICENSES" -File | Copy-Item -Destination "$stage/licenses/OpenXR"
-$capabilities = @{
-    schema = 1
-    supportedExeSha256 = 'c3b62b2f256645a3db7e4b1e5c7f384df2f6c86619aa2d1705ba9d4ea9760e97'
-    stereoVerified = $false
-    experimentalInteractive = $false
-    runtimes = @('vdxr', 'steamvr', 'other', 'system')
-    milestone = 'DX12: head-tracked 3D in races (one eye per game frame at the headset resolution), menus on a flat screen'
-}
 $jsonEncoding = New-Object System.Text.UTF8Encoding($false)
-[IO.File]::WriteAllText("$stage/runtime-capabilities.json", ($capabilities | ConvertTo-Json -Depth 3), $jsonEncoding)
 $files = @{}
 Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
     # Files came directly from this staging directory. Substring also works in
@@ -34,7 +25,7 @@ Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
     $relative = $_.FullName.Substring($stage.Length + 1).Replace('\','/')
     $files[$relative] = (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
 }
-$inventory = @{ schema=1; version=$version; channel=$Channel; builtUtc=[DateTime]::UtcNow.ToString('o'); stereoVerified=$false; files=$files }
+$inventory = @{ schema=1; version=$version; channel=$Channel; builtUtc=[DateTime]::UtcNow.ToString('o'); files=$files }
 [IO.File]::WriteAllText("$stage/package.json", ($inventory | ConvertTo-Json -Depth 4), $jsonEncoding)
 $zip = Join-Path $output "F12020VR-$version.zip"
 Compress-Archive -LiteralPath $stage -DestinationPath $zip
