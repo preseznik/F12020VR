@@ -4,16 +4,20 @@
 #include <Xinput.h>
 #include <MinHook.h>
 #include <bcrypt.h>
+#include <dbt.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include <intrin.h>
 
@@ -50,9 +54,14 @@ bool WithheldChar(WPARAM c) {
     if(!withholdPanel.load()) return false;
     return c==L'\r' || c==0x1b || c==0x08 || c==L'-' || c==L'+' || c==L'=' || std::towlower(wint_t(c))==L'f' || std::towlower(wint_t(c))==L'h';
 }
+void RequestScan() noexcept;
 LRESULT CALLBACK Procedure(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
     try {
         switch(message) {
+        case WM_DEVICECHANGE:
+            // A device came or went: look for wheels now rather than at the next 20 s scan.
+            if(wParam==DBT_DEVNODES_CHANGED || wParam==DBT_DEVICEARRIVAL) RequestScan();
+            break;
         case WM_INPUT: {
             if(!withholdOpen.load() && !withholdPanel.load() && !toggleKey.load()) break;
             RAWINPUT input{}; UINT size=sizeof(input);
@@ -382,9 +391,18 @@ struct Wheel {
     std::array<bool,128> down{};
     unsigned failures{};
 };
-Microsoft::WRL::ComPtr<IDirectInput8W> directInput;
-std::vector<Wheel> wheels;
-ULONGLONG lastEnumeration{};
+std::vector<Wheel> wheels; // the frame path's own
+// Looking for wheels (EnumDevices) takes about 200 ms: on the frame path it stalled the headset every 20 s. A thread
+// of its own looks once the window is attached, then every 20 s and when Windows reports a device change, and opens
+// the new ones; the frame path takes them over (TakeScanned) and hands back the guids of unplugged ones (forget), so
+// they are opened again when they return. The thread never holds the lock while it looks.
+std::mutex scanMutex;
+std::condition_variable scanWake;
+bool scanRequested{};
+HWND scanWindow{};
+std::vector<Wheel> scanned;
+std::vector<std::string> forget;
+std::atomic<unsigned> scans{},scanMs{};
 // Buttons pressed to make a binding: ignored until released, so the new binding does not act at once.
 std::vector<std::pair<std::string,int>> suppressed;
 std::string Utf8(const wchar_t* text) {
@@ -398,22 +416,17 @@ BOOL CALLBACK CollectDevice(const DIDEVICEINSTANCEW* instance,void* context) {
     static_cast<std::vector<DIDEVICEINSTANCEW>*>(context)->push_back(*instance);
     return DIENUM_CONTINUE;
 }
-void EnumerateWheels(HWND window) {
-    lastEnumeration=GetTickCount64();
-    if(!directInput) {
-        HMODULE self{};
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&EnumerateWheels),&self);
-        if(FAILED(DirectInput8Create(self,DIRECTINPUT_VERSION,IID_IDirectInput8W,reinterpret_cast<void**>(directInput.GetAddressOf()),nullptr))) return;
-    }
+// The scan thread: the attached game controllers not opened yet (known), opened in opened.
+void OpenWheels(IDirectInput8W* input,HWND window,std::vector<std::string>& known,std::vector<Wheel>& opened) {
     std::vector<DIDEVICEINSTANCEW> found;
-    if(FAILED(directInput->EnumDevices(DI8DEVCLASS_GAMECTRL,&CollectDevice,&found,DIEDFL_ATTACHEDONLY))) return;
+    if(FAILED(input->EnumDevices(DI8DEVCLASS_GAMECTRL,&CollectDevice,&found,DIEDFL_ATTACHEDONLY))) return;
     for(const auto& instance:found) {
         wchar_t text[64]{};
         if(!StringFromGUID2(instance.guidInstance,text,64)) continue;
         const auto guid=Utf8(text);
-        if(std::any_of(wheels.begin(),wheels.end(),[&](const Wheel& w) { return w.guid==guid; })) continue;
+        if(std::find(known.begin(),known.end(),guid)!=known.end()) continue;
         Microsoft::WRL::ComPtr<IDirectInputDevice8W> device;
-        if(FAILED(directInput->CreateDevice(instance.guidInstance,&device,nullptr))) continue;
+        if(FAILED(input->CreateDevice(instance.guidInstance,&device,nullptr))) continue;
         // An Xbox pad shows here too ("IG_" in its device path): XInput reads it.
         DIPROPGUIDANDPATH path{}; path.diph.dwSize=sizeof(path); path.diph.dwHeaderSize=sizeof(DIPROPHEADER); path.diph.dwHow=DIPH_DEVICE;
         if(SUCCEEDED(device->GetProperty(DIPROP_GUIDANDPATH,&path.diph))) {
@@ -423,8 +436,49 @@ void EnumerateWheels(HWND window) {
         }
         if(FAILED(device->SetDataFormat(&c_dfDIJoystick2)) || FAILED(device->SetCooperativeLevel(window,DISCL_BACKGROUND|DISCL_NONEXCLUSIVE))) continue;
         device->Acquire();
-        wheels.push_back({device,guid,Utf8(instance.tszProductName),{},0});
+        known.push_back(guid);
+        opened.push_back({device,guid,Utf8(instance.tszProductName),{},0});
     }
+}
+void ScanWheels() noexcept {
+    try {
+        HMODULE self{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&ScanWheels),&self);
+        Microsoft::WRL::ComPtr<IDirectInput8W> input;
+        if(FAILED(DirectInput8Create(self,DIRECTINPUT_VERSION,IID_IDirectInput8W,reinterpret_cast<void**>(input.GetAddressOf()),nullptr))) return;
+        std::vector<std::string> known;
+        for(;;) {
+            HWND window{};
+            {
+                std::unique_lock lock(scanMutex);
+                scanWake.wait_for(lock,std::chrono::seconds(20),[] { return scanRequested; });
+                scanRequested=false;
+                for(const auto& guid:forget) std::erase(known,guid);
+                forget.clear();
+                window=scanWindow;
+            }
+            const ULONGLONG start=GetTickCount64();
+            std::vector<Wheel> opened;
+            try { OpenWheels(input.Get(),window,known,opened); } catch(...) { }
+            scanMs.store(unsigned(GetTickCount64()-start)); scans.fetch_add(1);
+            if(opened.empty()) continue;
+            std::lock_guard lock(scanMutex);
+            for(auto& wheel:opened) scanned.push_back(std::move(wheel));
+        }
+    } catch(...) { }
+}
+void RequestScan() noexcept {
+    try {
+        { std::lock_guard lock(scanMutex); scanRequested=true; }
+        scanWake.notify_one();
+    } catch(...) { }
+}
+// The frame path: the wheels the scan opened, unless the scan holds the lock this moment (then next frame).
+void TakeScanned() {
+    std::unique_lock lock(scanMutex,std::try_to_lock);
+    if(!lock.owns_lock() || scanned.empty()) return;
+    for(auto& wheel:scanned) wheels.push_back(std::move(wheel));
+    scanned.clear();
 }
 void ReadWheels(const vrmenu::WheelBindings& bindings,bool listening,Frame& frame) {
     for(auto& wheel:wheels) {
@@ -458,10 +512,11 @@ void ReadWheels(const vrmenu::WheelBindings& bindings,bool listening,Frame& fram
             frame.held[vrmenu::Bindable[i]]=true;
         }
     }
-    // Unplugged wheels go; new ones are looked for every 20 s.
+    // Unplugged wheels go, and the scan opens them again when they return.
+    for(const auto& wheel:wheels)
+        if(wheel.failures>300) { std::lock_guard lock(scanMutex); forget.push_back(wheel.guid); }
     std::erase_if(wheels,[](const Wheel& w) { return w.failures>300; });
 }
-HWND inputWindow{};
 }
 
 HMODULE KnownGamingInput() noexcept {
@@ -490,9 +545,9 @@ bool Attach(HWND window) noexcept {
         const auto previous=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(&Procedure)));
         if(!previous) return false;
         original=previous; subclassed=window; attached.store(true);
-        inputWindow=window;
         HookXInput();
-        EnumerateWheels(window);
+        { std::lock_guard lock(scanMutex); scanWindow=window; scanRequested=true; }
+        try { std::thread(ScanWheels).detach(); } catch(...) { }
         return true;
     } catch(...) { return false; }
 }
@@ -526,7 +581,7 @@ Frame Poll(HWND window,double seconds,const vrmenu::WheelBindings& bindings,bool
         }
         padsSeen.store(pads);
         if(attached.load()) {
-            if(now-lastEnumeration>20000) EnumerateWheels(inputWindow);
+            TakeScanned();
             ReadWheels(bindings,listening,frame);
         }
         const HWND foreground=GetForegroundWindow();
@@ -619,5 +674,5 @@ std::string GameKeyReaders() {
     return text;
 }
 Devices Seen() noexcept { return {padsSeen.load(),unsigned(wheels.size()),xinputHooked.load(),unsigned(padScript.size()),padTaps.load(),padCalls.load(),unsigned(gameKeys.size()),gameKeysPosted.load(),gameKeysRead.load(),
-                                     wgiHooked.load(),wgiReads.load()}; }
+                                     wgiHooked.load(),wgiReads.load(),scans.load(),scanMs.load()}; }
 }

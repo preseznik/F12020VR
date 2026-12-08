@@ -104,6 +104,13 @@ FILE* shakeFile{};
 std::mutex shakeMutex;
 unsigned shakeLines{};
 LARGE_INTEGER shakeStart{},shakeFrequency{};
+// Research (F12020VR_RESEARCH_PREV_CAMERA=1, ProJict 7f002fdd): the main view's camera holder before each of its
+// commands, its current camera (+10h) and previous camera (+160h, docs/research/dx12-camera.md), 0x150 bytes each, into
+// prev-camera.csv: whether the previous camera is the last frame's (per-eye TAA history). Reads only.
+bool prevOn{};
+FILE* prevFile{};
+std::mutex prevMutex;
+unsigned prevLines{};
 constexpr unsigned FlatCar=1,FlatCinematic=2;
 constexpr ULONGLONG PlacedMs=300,SettleMs=250;
 std::atomic<int> lastView{-1},settledView{0},candidateView{0};
@@ -148,6 +155,40 @@ bool FlatView() noexcept {
 bool Paused() noexcept {
     const auto now=GetTickCount64(),moved=mainMoved.load(std::memory_order_relaxed),reflection=reflectionSeen.load(std::memory_order_relaxed);
     return moved && now-moved>=FrozenMs && reflection && now-reflection>=ReflectionStoppedMs;
+}
+
+bool GuardedCopy(void* target,const void* source,size_t size) noexcept {
+    __try { memcpy(target,source,size); return true; } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void RecordPrevious(uintptr_t handler,int type,const float* payload,int eye) noexcept {
+    if(!prevOn) return;
+    try {
+        std::lock_guard lock(prevMutex);
+        if(!prevFile) {
+            if(prevLines) return;
+            char folder[1024]{};
+            const DWORD length=GetEnvironmentVariableA("F12020VR_LOG_DIR",folder,sizeof(folder));
+            if(!length || length>=sizeof(folder)) { prevLines=1; return; }
+            const std::string path=std::string(folder,length)+"\\prev-camera.csv";
+            if(fopen_s(&prevFile,path.c_str(),"w") || !prevFile) { prevLines=1; return; }
+            fputs("ms,type,eye,wx,wy,wz,holder,current[84],previous[84]\n",prevFile);
+        }
+        if(prevLines>=6000) return;
+        ++prevLines;
+        uintptr_t reference{},holder{};
+        float current[0x150/4]{},previous[0x150/4]{};
+        const bool read=GuardedCopy(&reference,reinterpret_cast<const void*>(handler+0x10),sizeof(reference)) && reference &&
+                        GuardedCopy(&holder,reinterpret_cast<const void*>(reference+8),sizeof(holder)) && holder &&
+                        GuardedCopy(current,reinterpret_cast<const void*>(holder+0x10),sizeof(current)) &&
+                        GuardedCopy(previous,reinterpret_cast<const void*>(holder+0x160),sizeof(previous));
+        const float* w=type==SetCamera ? payload+profile->cameraWorld : type==SetWorld ? payload : nullptr;
+        fprintf(prevFile,"%llu,%d,%d,%.4f,%.4f,%.4f,%u",static_cast<unsigned long long>(GetTickCount64()),type,eye,w ? w[12] : 0.f,w ? w[13] : 0.f,w ? w[14] : 0.f,unsigned(read));
+        for(const float value : current) fprintf(prevFile,",%.5g",double(value));
+        for(const float value : previous) fprintf(prevFile,",%.5g",double(value));
+        fputc('\n',prevFile);
+        if(prevLines%500==0) fflush(prevFile);
+    } catch(...) { }
 }
 
 bool DrivingView() noexcept {
@@ -391,6 +432,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
                                     f12020vr::eyecamera::ApplyPose(payload+profile->cameraWorld,eye.pose);
         else if(type==SetProjection) applied=f12020vr::eyecamera::ApplyFov(payload,eye.fov);
         else applied=f12020vr::eyecamera::ApplyPose(payload,eye.pose);
+        RecordPrevious(handler,type,payload,applied ? int(eye.eye) : -1);
         if(applied) {
             usedId.store(eye.id,std::memory_order_relaxed); usedEye.store(eye.eye,std::memory_order_relaxed);
             used.store(true,std::memory_order_release);
@@ -413,6 +455,7 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
         wchar_t research[8]{};
         surveyOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERAS",research,8)==1 && research[0]==L'1';
         shakeOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERA_SHAKE",research,8)==1 && research[0]==L'1';
+        prevOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_PREV_CAMERA",research,8)==1 && research[0]==L'1';
         // Graphics > 3D (F12020VR_FLAT_VIEWS="car,cinematic", DIRT3VR's list): the parts the player keeps on the flat screen.
         char flat[64]{};
         const DWORD flatLength=GetEnvironmentVariableA("F12020VR_FLAT_VIEWS",flat,sizeof(flat));

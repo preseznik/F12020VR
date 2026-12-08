@@ -68,6 +68,10 @@ in ProJict project **F12020VR**; read its items and notes before starting.
   (camera-shake.csv: the main camera relative to the car's mirror camera) or `F12020VR_RESEARCH_DRAWS=<s>` (back-buffer draws), `--research --research-env F12020VR_RESEARCH_PROJECTIONS=1`,
   `--research-env F12020VR_RESEARCH_ONE_FRAME_STEREO=1` (both eyes from one game frame, lab only: needs
   `--graphics async_compute|enabled|false`, slower than alternate-eye, docs/research/one-frame-stereo.md),
+  `--research-env F12020VR_RESEARCH_TAA_EYES=mono|symmetric` (TAA in 3D: both eyes render one camera, or each eye's
+  field of view centred; the headset picture is wrong, only `--lab-capture` counts; `F12020VR_RESEARCH_CAPTURE_AT=25,32,40`
+  sets the capture times) or `F12020VR_RESEARCH_PREV_CAMERA=1` (prev-camera.csv: the main view's current and previous
+  camera before each command; docs/research/each-eye.md),
   `--research-env F12020VR_RESEARCH_MENU_KEYS=4:TAB,5:UP,7:H,10:ENTER` (the in-game seat and HUD menu driven by key
   taps at seconds of 3D; its saves stay in the session's log folder, never the player's settings),
   `--research-env F12020VR_RESEARCH_GAME_KEYS=15:Q/60` (keys for the game itself through Raw Input, at seconds since the

@@ -15,8 +15,9 @@
 //   open, and after it closes until every button is released, it sees an idle pad. D-pad: directions, X: modifier,
 //   A: save, B: cancel, Y: page, View: reset, right-stick click: follow, LB / RB: closer / further, LT / RT: smaller /
 //   larger.
-// - Wheels: our own non-exclusive, background DirectInput devices (the game keeps its own). A hat works as the
-//   directions; buttons do what the Wheel page bound them to. Wheel buttons always reach the game too.
+// - Wheels: our own non-exclusive, background DirectInput devices (the game keeps its own), looked for on a thread of
+//   their own (at attach, every 20 s and on a device change). A hat works as the directions; buttons do what the Wheel
+//   page bound them to. Wheel buttons always reach the game too.
 namespace f12020vr::menuinput {
 // Once, with the game's window (the swapchain's output window). False when it cannot be subclassed: the menu then
 // stays closed, so its keys would never reach both the menu and the game. Controllers start here too.
@@ -43,8 +44,9 @@ std::string WheelName(const std::string& device) noexcept;
 // events the game read through GetRawInputData.
 // gamingInputHooked / gamingInputReads: the game's own controller reads (CM.Windows.Gaming.Input.dll) are hooked, and
 // how many readings it took through them.
+// wheelScans / wheelScanMs: looks for wheels so far, and how long the last one took (its own thread).
 struct Devices { unsigned pads{},wheels{}; bool xinputHooked{}; unsigned padScript{},padTaps{},padCalls{},gameKeys{},gameKeysPosted{},gameKeysRead{};
-                 bool gamingInputHooked{}; unsigned gamingInputReads{}; };
+                 bool gamingInputHooked{}; unsigned gamingInputReads{},wheelScans{},wheelScanMs{}; };
 // The Toggle VR key (0: none), withheld from the game whenever it is pressed during the session.
 void WithholdToggle(UINT key) noexcept;
 // The game's CM.Windows.Gaming.Input.dll when it is the known build (its SHA-256), loaded from the game folder if the

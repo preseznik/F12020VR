@@ -71,7 +71,7 @@ struct ScreenState {
     uint32_t fovWidth=100,fovHeight=100;
     // The Toggle VR key: the headset shows the virtual screen (the game's own view and menus) until it is pressed again.
     bool forcedScreen{};
-    unsigned padReports{};
+    unsigned padReports{},wheelScans{};
     RecenterPoll togglePoll;
     bool timingStarted{}; // the 3D session's performance summary (frame_timing12.h) was started, or tried
     // Settings > Diagnostics > FPS + GPU usage (F12020VR_PERFORMANCE_DISPLAY=follow|fixed): the strip below the view or
@@ -421,6 +421,29 @@ void PublishEye(ScreenState& state,unsigned eye) {
     cockpit::EyeRequest request;
     request.id=++state.nextId; request.eye=eye;
     request.pose=EyePose(state,eye); request.fov=views[eye].fov;
+    // Research (F12020VR_RESEARCH_TAA_EYES, lab only; each-eye.md, "TAA in 3D"): what TAA's history mismatch comes
+    // from. mono: both eyes render the left eye's camera (no parallax between frames); symmetric: each eye's field of
+    // view centred on its axis, the wider side mirrored (the projections of both frames agree). The headset shows the
+    // wrong picture for comfort; only the captures count.
+    static const int taaEyes=[] {
+        wchar_t value[16]{};
+        const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_TAA_EYES",value,16);
+        if(length && length<16) {
+            if(!wcscmp(value,L"mono")) return 1;
+            if(!wcscmp(value,L"symmetric")) return 2;
+        }
+        return 0;
+    }();
+    if(taaEyes==1) { request.pose=EyePose(state,0); request.fov=views[0].fov; }
+    else if(taaEyes==2) {
+        const float h=std::max(-request.fov.angleLeft,request.fov.angleRight),v=std::max(request.fov.angleUp,-request.fov.angleDown);
+        request.fov={-h,h,v,-v};
+    }
+    static bool taaEyesLogged{};
+    if(taaEyes && !taaEyesLogged) {
+        taaEyesLogged=true;
+        if(auto log=logger.load()) log("XR research TAA eyes=%s",taaEyes==1 ? "mono" : "symmetric");
+    }
     if(state.oneFrame && eye==0) {
         auto& shared=Submitted();
         std::lock_guard lock(shared.mutex);
@@ -822,8 +845,8 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
                 const bool attached=menuinput::Attach(state.window);
                 if(state.settings.toggleSet) menuinput::WithholdToggle(state.settings.toggleKey.key);
                 const auto devices=menuinput::Seen();
-                log("XR menu keys attached=%u xinput_hooked=%u gaming_input_hooked=%u wheels=%u (Tab or the left-stick click opens the seat and HUD menu in 3D)",
-                    unsigned(attached),unsigned(devices.xinputHooked),unsigned(devices.gamingInputHooked),devices.wheels);
+                log("XR menu keys attached=%u xinput_hooked=%u gaming_input_hooked=%u (Tab or the left-stick click opens the seat and HUD menu in 3D)",
+                    unsigned(attached),unsigned(devices.xinputHooked),unsigned(devices.gamingInputHooked));
                 if(devices.padScript) log("XR research pad script taps=%u (F12020VR_RESEARCH_PAD)",devices.padScript);
             }
         }
@@ -842,6 +865,10 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         // Research: whether the game reads the scripted controller (F12020VR_RESEARCH_PAD), every 600 frames.
         if(state.window && ++state.padReports%300==0) {
             const auto devices=menuinput::Seen();
+            if(state.diagnostics && devices.wheelScans!=state.wheelScans) {
+                state.wheelScans=devices.wheelScans;
+                log("XR wheel scan %u took %u ms on its own thread, wheels=%u",devices.wheelScans,devices.wheelScanMs,devices.wheels);
+            }
             if(devices.padScript) log("XR research pad calls=%u taps=%u of %u gaming_input_reads=%u",devices.padCalls,devices.padTaps,devices.padScript,devices.gamingInputReads);
             if(devices.gameKeys) log("XR research game keys posted=%u of %u read=%u window=%p readers=%s focus_posted=%u %s",devices.gameKeysPosted,devices.gameKeys,
                                     devices.gameKeysRead,static_cast<void*>(state.window),menuinput::GameKeyReaders().c_str(),menuinput::FocusPosted(),
