@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.0.1 — first Experimental release (not yet released)
+## 0.0.1 — first release (Experimental)
 
 VR
 
