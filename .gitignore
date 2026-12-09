@@ -11,6 +11,8 @@ __pycache__/
 # notes, tests and research or diagnostic tools stay in the local checkout.
 /docs/
 /tests/
+# Agent notes stay local too, as in GRID2VR and DiRT2VR.
+/AGENTS.md
 /tools/*
 !/tools/bootstrap.ps1
 !/tools/build.ps1

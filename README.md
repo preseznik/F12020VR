@@ -16,6 +16,11 @@ GRID2VR, DiRT3VR and GRID Autosport VR.
 **Status: Experimental.** Expect rough edges, and please report problems with
 the session's log folder (see below).
 
+**For offline play.** F12020VR is made for F1 2020's single-player modes and
+its own Practice and Race starts. Launch and Launch VR put F12020VR's
+`dxgi.dll` in the game folder while the game runs, and neither has been tested
+in F1 2020's online modes: to race online, start F1 2020 from Steam instead.
+
 ## Requirements
 
 - Windows 10 or 11 (64-bit).
