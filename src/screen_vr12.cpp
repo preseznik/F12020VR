@@ -14,6 +14,7 @@
 #include "headset_resolution.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
+#include "last_frame.h"
 #include "performance_display.h"
 #include "scene_constants.h"
 #include "screen_settings.h"
@@ -102,6 +103,12 @@ struct ScreenState {
     bool lastStereo{}; unsigned switches{}; // diagnostics: when the headset changes between 3D and the virtual screen
     // The monitor shows the left eye only: its frame is kept here and put back into the right eye's back buffer.
     ComPtr<ID3D12Resource> mirror;
+    // The video walls (last_frame.h): the picture both eyes of a pair see on them, kept from the game's last-frame
+    // texture (wallSource, compared only) after each right eye's frame.
+    bool walls{},wallKept{};
+    ComPtr<ID3D12Resource> wallPicture;
+    ID3D12Resource* wallSource{};
+    unsigned wallReports{};
     // The HUD panel (stereo): the game's HUD pass draws into hudTarget (hud_redirect.h) while 3D shows; the right eye
     // of each pair copies it into the overlay image. Replaced targets stay alive: frames recorded against them may
     // still be on the GPU.
@@ -164,7 +171,7 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
-    state.mirror.Reset();
+    state.mirror.Reset(); state.wallPicture.Reset(); state.wallKept=false;
     state.capture={}; state.captureRight={}; state.pairCapture=false;
     state.xr.Shutdown(); state.device.Reset(); state.queue.Reset();
 }
@@ -252,6 +259,7 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     }
     state.stereo=cockpit::Requested();
     state.oneFrame=state.stereo && hudredirect::ReplayRequested();
+    state.walls=state.stereo && !state.oneFrame && lastframe::Requested();
     if(state.oneFrame) RuntimeLog("XR stereo on: each game frame renders the left eye and replays its view for the right eye (one-frame stereo, lab)");
     else if(state.stereo) {
         RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
@@ -673,6 +681,35 @@ bool ReplayRightEye(ScreenState& state,ID3D12Resource* back,UINT width,UINT heig
            state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),state.mirror ? MirrorCopy::Restore : MirrorCopy::None) && image.Complete();
 }
 
+// The video walls show the frame before (last_frame.h): the right eye's frame of the pair before for the left eye, and
+// the left eye's frame of this pair for the right eye. So after each right eye's frame the game's last-frame texture is
+// kept (keep), and after the left eye's frame it is put back: the right eye's frame then draws its walls with the
+// picture the left eye's had. The game's own copy in the middle of each frame stays, so what refracts reads its own
+// frame as before. A failure only leaves the walls as the game draws them.
+void WallPicture(ScreenState& state,bool keep) {
+    if(!state.walls) return;
+    ComPtr<ID3D12Resource> texture;
+    D3D12_RESOURCE_STATES textureState{};
+    if(!lastframe::Current(texture,textureState)) { state.wallKept=false; return; }
+    if(!keep) {
+        if(state.wallKept && texture.Get()==state.wallSource && !state.copier.Whole(texture.Get(),textureState,state.wallPicture.Get(),D3D12_RESOURCE_STATE_COMMON))
+            state.wallKept=false;
+        return;
+    }
+    if(!state.wallPicture || texture.Get()!=state.wallSource) {
+        state.wallKept=false; state.wallPicture.Reset(); state.wallSource=texture.Get();
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto desc=texture->GetDesc(); desc.Flags=D3D12_RESOURCE_FLAG_NONE;
+        const bool created=SUCCEEDED(state.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&state.wallPicture)));
+        if(auto log=logger.load(); log && state.wallReports++<8)
+            log("XR video walls: one picture for both eyes of a pair, kept=%u %llux%u format=%u state=0x%x",unsigned(created),static_cast<unsigned long long>(desc.Width),desc.Height,
+                unsigned(desc.Format),unsigned(textureState));
+        if(!created) { state.wallPicture.Reset(); return; }
+        state.wallPicture->SetName(L"F12020VR video wall picture");
+    }
+    state.wallKept=state.copier.Whole(state.wallPicture.Get(),D3D12_RESOURCE_STATE_COMMON,texture.Get(),textureState);
+}
+
 // One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main
 // view's camera used; it goes to that eye's image when it is the eye this pair expects. After the right eye the pair
 // is submitted with the poses the game rendered, and the next pair begins (waiting for the headset's frame),
@@ -699,7 +736,8 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy) || !image.Complete()) {
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
-            if(eye==0 && !state.oneFrame) { PublishEye(state,1); return true; }
+            if(eye==0 && !state.oneFrame) { WallPicture(state,false); PublishEye(state,1); return true; }
+            WallPicture(state,true);
             if(eye==0 && !ReplayRightEye(state,back,width,height)) {
                 // Never half a pair: this headset frame is dropped and the next one begins.
                 state.pair.reset(); ++state.dropped; state.pairCapture=false;
@@ -760,7 +798,7 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             }
         } else {
             // The main view rendered another eye or not at all: never show half a pair.
-            state.pair.reset(); cockpit::Withdraw(); ++state.dropped; state.pairCapture=false;
+            state.pair.reset(); cockpit::Withdraw(); ++state.dropped; state.pairCapture=false; state.wallKept=false;
             if(log && state.dropped<=8)
                 log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
                     static_cast<unsigned long long>(state.expectId),eye,state.expectEye);

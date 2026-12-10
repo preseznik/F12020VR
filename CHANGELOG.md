@@ -5,6 +5,8 @@
 - **Depth in 3D is right while the car moves.** Both eyes of each picture now show the same moment of the game.
   Before, the right eye was a game frame later than the left, so the world beside the track looked too close on the
   left and inside out on the right, the more the faster the car went.
+- **Trackside video walls show one picture in 3D.** Each eye used to see the other eye's view on them, two pictures
+  that would not come together.
 
 ## 0.0.1 — first release (Experimental)
 

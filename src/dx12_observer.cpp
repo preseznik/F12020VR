@@ -9,12 +9,14 @@
 #include "eye_time.h"
 #include "frame_timing12.h"
 #include "hud_redirect.h"
+#include "last_frame.h"
 #include "scene_constants.h"
 #include "steady_camera.h"
 #include "direct_start.h"
 #include "research_wheel.h"
 #include "research_controllers.h"
 #include "research_game_log.h"
+#include "research_last_frame.h"
 #include "cockpit_wheel.h"
 #include "rumble.h"
 #include "video_playback.h"
@@ -24,6 +26,7 @@
 #include <MinHook.h>
 #include <bcrypt.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdarg>
@@ -33,6 +36,7 @@
 #include <mutex>
 #include <share.h>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace f12020vr::dx12 {
@@ -44,7 +48,7 @@ constexpr char SupportedSha256[]="5fd6ac64158a5ffd2d001a4238365e4ac3749a496f150e
 struct State {
     std::mutex mutex,logMutex;
     FILE* log{}; // Kept open until process exit; never closed under the loader lock.
-    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{},drawRecorder{},frameMap{};
+    bool initialized{},enabled{},vr{},supported{},attached{},labBackground{},drawRecorder{},frameMap{},lastFrame{};
     // Each observed swapchain and the command queue it was created on (the queue its Present runs on).
     std::unordered_map<IDXGISwapChain*,ComPtr<ID3D12CommandQueue>> chains;
     ComPtr<ID3D12CommandQueue> queue;
@@ -105,6 +109,7 @@ void Initialize() {
         state.labBackground=Flag(L"F12020VR_LAB_BACKGROUND");
         state.drawRecorder=drawrecorder::Requested();
         state.frameMap=framemap::Requested();
+        state.lastFrame=researchlastframe::Requested();
         wchar_t host[32768]{};
         const auto length=GetModuleFileNameW(nullptr,host,32768);
         const auto hash=length && length<32768 ? FileHash(host) : std::string{};
@@ -189,6 +194,7 @@ void BeforePresent(IDXGISwapChain* chain,UINT flags) noexcept {
         if(flags&DXGI_PRESENT_TEST) return;
         if(state.drawRecorder && Observed(chain)) drawrecorder::OnPresent();
         if(state.frameMap && Observed(chain)) framemap::OnPresent();
+        if(state.lastFrame && Observed(chain)) researchlastframe::OnPresent();
         if(!state.vr) return;
         ComPtr<ID3D12CommandQueue> queue;
         {
@@ -231,8 +237,10 @@ void AfterPresent(IDXGISwapChain* chain,HRESULT result,UINT interval,UINT flags)
             count,chain,interval,flags,result,elapsed,unsigned(foreground==GetCurrentProcessId()));
     }
     if(count<=600) ReturnFocus(chain);
-    // Research: new debug-layer errors, every 600 frames (at most 60 lines).
+    // Research: new debug-layer errors, every 600 frames (at most 60 lines). F12020VR_RESEARCH_D3D12_DEBUG_ONLY="a|b"
+    // keeps only errors that name one of these (a texture's debug name, say), so others don't use the lines up.
     if(state.infoQueue && count%600==0 && state.infoLogged<60) {
+        static const std::string only=[] { char text[256]{}; const DWORD length=GetEnvironmentVariableA("F12020VR_RESEARCH_D3D12_DEBUG_ONLY",text,sizeof(text)); return std::string(text,length<sizeof(text) ? length : 0); }();
         const UINT64 stored=state.infoQueue->GetNumStoredMessages();
         for(UINT64 i=state.infoSeen;i<stored && state.infoLogged<60;++i) {
             SIZE_T length{};
@@ -241,6 +249,16 @@ void AfterPresent(IDXGISwapChain* chain,HRESULT result,UINT interval,UINT flags)
             auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());
             if(FAILED(state.infoQueue->GetMessage(i,message,&length))) continue;
             if(message->Severity!=D3D12_MESSAGE_SEVERITY_ERROR && message->Severity!=D3D12_MESSAGE_SEVERITY_CORRUPTION) continue;
+            if(!only.empty()) {
+                const std::string_view description(message->pDescription ? message->pDescription : "");
+                bool named{};
+                for(size_t start=0;start<=only.size() && !named;) {
+                    const auto end=std::min(only.find('|',start),only.size());
+                    named=end>start && description.find(std::string_view(only).substr(start,end-start))!=std::string_view::npos;
+                    start=end+1;
+                }
+                if(!named) continue;
+            }
             ++state.infoLogged;
             Log("D3D12 debug layer: id=%d %.400s",int(message->ID),message->pDescription);
         }
@@ -309,9 +327,11 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
             state.infoQueue->SetMessageCountLimit(4096);
             state.infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR,FALSE);
             state.infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION,FALSE);
-            // The game's own GPU profiler resolves queries it never performed (popProfile lists), from the start.
-            D3D12_MESSAGE_ID hidden[]={static_cast<D3D12_MESSAGE_ID>(1319)};
-            D3D12_INFO_QUEUE_FILTER filter{}; filter.DenyList.NumIDs=1; filter.DenyList.pIDList=hidden;
+            // The game's own GPU profiler resolves queries it never performed (popProfile lists), from the start, and its
+            // sky shadow texture is still referenced when it is used again (1047, about fifty a second): both would
+            // fill the lines below before anything of ours shows.
+            D3D12_MESSAGE_ID hidden[]={static_cast<D3D12_MESSAGE_ID>(1319),static_cast<D3D12_MESSAGE_ID>(1047)};
+            D3D12_INFO_QUEUE_FILTER filter{}; filter.DenyList.NumIDs=UINT(std::size(hidden)); filter.DenyList.pIDList=hidden;
             state.infoQueue->AddStorageFilterEntries(&filter);
         }
         Log("Research: D3D12 info queue=%u",unsigned(state.infoQueue!=nullptr));
@@ -322,7 +342,12 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
             // Research and the HUD panel hook the same command list methods: research wins.
             if(state.frameMap) framemap::Install(d3d12.Get(),queue.Get(),chain,Log);
             else if(state.drawRecorder) drawrecorder::Install(d3d12.Get(),chain,Log);
-            else if(state.vr && cockpit::Requested()) hudredirect::Install(d3d12.Get(),queue.Get(),chain,Log);
+            else if(state.lastFrame) researchlastframe::Install(d3d12.Get(),queue.Get(),chain,Log);
+            else if(state.vr && cockpit::Requested()) {
+                hudredirect::Install(d3d12.Get(),queue.Get(),chain,Log);
+                // The video walls' picture, the same for both eyes of a pair (last_frame.h); not for one-frame stereo.
+                if(lastframe::Requested() && !hudredirect::ReplayRequested()) lastframe::Install(d3d12.Get(),Log);
+            }
         }
     }
     DXGI_SWAP_CHAIN_DESC desc{};

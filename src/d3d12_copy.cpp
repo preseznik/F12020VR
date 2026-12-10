@@ -1,5 +1,6 @@
 #include "d3d12_copy.h"
 #include <cstring>
+#include <utility>
 
 namespace f12020vr {
 namespace {
@@ -166,6 +167,23 @@ bool D3D12QueueCopy::Submit() {
     if(FAILED(queue_->Signal(fence_.Get(),signaled_+1))) return false;
     pending_[slot_]=++signaled_;
     return true;
+}
+
+bool D3D12QueueCopy::Whole(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState) {
+    if(!target || !source || target==source) return false;
+    const auto to=target->GetDesc(),from=source->GetDesc();
+    if(to.Dimension!=from.Dimension || to.Width!=from.Width || to.Height!=from.Height || to.DepthOrArraySize!=from.DepthOrArraySize || to.MipLevels!=from.MipLevels ||
+       to.Format!=from.Format || to.SampleDesc.Count!=from.SampleDesc.Count) return false;
+    if(!Begin()) return false;
+    // A state that already allows the copy needs no barrier (and a barrier to the same state is an error).
+    D3D12_RESOURCE_BARRIER barriers[2]; UINT count{};
+    if(targetState!=D3D12_RESOURCE_STATE_COPY_DEST) barriers[count++]=Transition(target,targetState,D3D12_RESOURCE_STATE_COPY_DEST);
+    if(sourceState!=D3D12_RESOURCE_STATE_COPY_SOURCE) barriers[count++]=Transition(source,sourceState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if(count) list_->ResourceBarrier(count,barriers);
+    list_->CopyResource(target,source);
+    for(UINT i=0;i<count;++i) std::swap(barriers[i].Transition.StateBefore,barriers[i].Transition.StateAfter);
+    if(count) list_->ResourceBarrier(count,barriers);
+    return Submit();
 }
 
 bool D3D12QueueCopy::Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback) {

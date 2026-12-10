@@ -70,6 +70,9 @@ public:
     // upload buffer and picture: the seat menu and the FPS / GPU strip.
     enum PanelSlot : unsigned { MenuPanel, PerfPanel, PanelSlots };
     bool Panel(ID3D12Resource* image,const uint8_t* pixels,UINT width,UINT height,PanelSlot slot=MenuPanel);
+    // One whole texture into another of the same size and format (the video walls' picture, last_frame.h); each is
+    // taken from the state given for it and left in it.
+    bool Whole(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState);
     bool WaitIdle() noexcept;
     // The HUD's coverage (a full-screen layer of UI over the 3D scene: a fade, a title card, a menu's dimmed backdrop).
     // Hud() with an image also copies ProbePoints texels of the HUD target (four corners 3 % in, and the centre) into a
