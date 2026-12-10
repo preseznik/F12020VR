@@ -9,7 +9,7 @@
     <OptionExplicit>On</OptionExplicit>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>F12020VR</AssemblyName>
-    <Version>0.0.1</Version>
+    <Version>0.0.2</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\F12020VR.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
