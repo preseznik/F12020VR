@@ -29,8 +29,17 @@ struct EyeRequest {
 void Publish(const EyeRequest& request) noexcept;
 // No eye: the game renders its own camera (menus, the virtual screen, a stopped headset session).
 void Withdraw() noexcept;
-// Which request the main view's camera used since the last call, or false when it was not seen.
+// Which request the main view's camera used since the last call, or false when it was not seen or the frame was of
+// the wrong game step for the request's eye (eye_step.h). Once per Present: it also marks where the next frame starts.
 bool TakeUsed(uint64_t& id,unsigned& eye) noexcept;
+// The game tick's last two steps (eyetime::Recent), when the tick is ours: with them each frame's step is known from
+// its first command on (eyestep::FrameSteps). Without them no frame is ever refused.
+void SetStepQuery(unsigned (*recent)() noexcept) noexcept;
+// Diagnostics (eye_step.h): the main view's frames since the last call by their step and the frames refused for an
+// eye; then what the game's camera showed by itself: frames it told as whole and held, how many of those the tick had
+// called otherwise, and how far it moved in a frame of each kind on average (metres).
+struct StepFrames { unsigned whole{},held{},unknown{},mismatches{},wholeSeen{},heldSeen{},differed{}; float wholeMoved{},heldMoved{}; };
+StepFrames TakeStepFrames() noexcept;
 // Whether the main view showed a 3D scene (the driving view) since the last call, with or without a request.
 // Intro videos, menus and loading screens never count: they stay on the virtual screen.
 bool TakeSeen() noexcept;

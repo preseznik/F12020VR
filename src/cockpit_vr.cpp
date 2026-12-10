@@ -1,5 +1,6 @@
 #include "cockpit_vr.h"
 #include "eye_camera.h"
+#include "eye_step.h"
 #include <windows.h>
 #include <MinHook.h>
 #include <algorithm>
@@ -77,6 +78,18 @@ std::atomic<ULONGLONG> mainMoved{},reflectionSeen{};
 std::array<float,16> mainWorld{};
 std::mutex mainWorldMutex;
 std::atomic<unsigned> stillReports{};
+// Which of a stereo pair's two game steps each frame took (eye_step.h). The Present thread marks where a frame starts.
+// The frame's first command of the main view takes the step the game's tick gave it (stepQuery); its first world
+// command then looks at the game's own camera, whose move since the frame before checks the tick's word.
+unsigned (*stepQuery)() noexcept{};
+std::atomic<bool> frameStart{},frameWorld{},frameMismatch{};
+std::atomic<int> frameKind{};
+eyestep::FrameSteps frameSteps; // under mainWorldMutex, as the rest
+eyestep::FrameKinds frameKinds;
+float framePosition[3]{};
+double wholeMoved{},heldMoved{};
+unsigned wholeFrames{},heldFrames{},unknownFrames{},wholeSeen{},heldSeen{},stepsDiffered{};
+std::atomic<unsigned> mismatches{};
 
 // Which kind of view the main camera is (docs/research/dx12-camera.md, benchmark camera cycle of 2026-12-02), told by
 // its distance from a camera fixed to the player's car: the car's reflection cube (90 degree square lens, near 0.001,
@@ -275,6 +288,19 @@ void MainWorld(const float* world) noexcept {
     bool changed{};
     {
         std::lock_guard lock(mainWorldMutex);
+        if(frameWorld.exchange(false,std::memory_order_acq_rel)) {
+            const float dx=world[12]-framePosition[0],dy=world[13]-framePosition[1],dz=world[14]-framePosition[2];
+            const float moved=std::sqrt(dx*dx+dy*dy+dz*dz);
+            std::memcpy(framePosition,world+12,sizeof(framePosition));
+            const auto told=eyestep::Frame(frameKind.load(std::memory_order_acquire));
+            const auto shown=frameKinds.Next(moved);
+            if(shown==eyestep::Frame::Whole) { ++wholeSeen; wholeMoved+=moved; }
+            else if(shown==eyestep::Frame::Held) { ++heldSeen; heldMoved+=moved; }
+            if(shown!=eyestep::Frame::Unknown && told!=eyestep::Frame::Unknown && shown!=told) ++stepsDiffered;
+            const auto kind=frameSteps.Seen(shown);
+            frameKind.store(int(kind),std::memory_order_release);
+            ++(kind==eyestep::Frame::Whole ? wholeFrames : kind==eyestep::Frame::Held ? heldFrames : unknownFrames);
+        }
         changed=std::memcmp(mainWorld.data(),world,sizeof(float)*16)!=0;
         if(changed) std::memcpy(mainWorld.data(),world,sizeof(float)*16);
     }
@@ -412,6 +438,11 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         if(type!=SetWorld && type!=SetProjection && type!=SetCamera) return;
         Survey(handler,type,payload);
         if(!MainView(handler,type,payload)) { OtherCamera(handler,type,payload); return; }
+        // The frame's first command: the step the game's tick gave this frame (eye_step.h).
+        if(frameStart.exchange(false,std::memory_order_acq_rel)) {
+            std::lock_guard lock(mainWorldMutex);
+            frameKind.store(int(frameSteps.Begin(stepQuery ? stepQuery() : 0u)),std::memory_order_release);
+        }
         // The game's own values, before an eye replaces them.
         if(type==SetCamera || type==SetProjection) {
             const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
@@ -427,6 +458,12 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
         if(!requestActive.load(std::memory_order_acquire)) return;
         EyeRequest eye;
         if(!ReadRequest(eye)) return;
+        // A frame of the wrong step for this eye keeps the game's camera: the Present thread drops the pair, and the next
+        // frame, of the other kind, starts a new one.
+        if(f12020vr::eyestep::Mismatch(f12020vr::eyestep::Frame(frameKind.load(std::memory_order_acquire)),eye.eye)) {
+            if(!frameMismatch.exchange(true,std::memory_order_acq_rel)) mismatches.fetch_add(1,std::memory_order_relaxed);
+            return;
+        }
         bool applied=true;
         if(type==SetCamera) applied=f12020vr::eyecamera::ApplyFov(payload+profile->cameraParameters,eye.fov) &&
                                     f12020vr::eyecamera::ApplyPose(payload+profile->cameraWorld,eye.pose);
@@ -497,9 +534,25 @@ void Publish(const EyeRequest& value) noexcept {
 void Withdraw() noexcept { requestActive.store(false,std::memory_order_release); }
 
 bool TakeUsed(uint64_t& id,unsigned& eye) noexcept {
-    if(!used.exchange(false,std::memory_order_acq_rel)) return false;
+    // Once per Present: the main view's next commands belong to the next frame.
+    frameStart.store(true,std::memory_order_release); frameWorld.store(true,std::memory_order_release);
+    const bool mismatch=frameMismatch.exchange(false,std::memory_order_acq_rel);
+    if(!used.exchange(false,std::memory_order_acq_rel) || mismatch) return false;
     id=usedId.load(std::memory_order_relaxed); eye=usedEye.load(std::memory_order_relaxed);
     return true;
+}
+
+void SetStepQuery(unsigned (*recent)() noexcept) noexcept { stepQuery=recent; }
+
+StepFrames TakeStepFrames() noexcept {
+    StepFrames frames;
+    try {
+        std::lock_guard lock(mainWorldMutex);
+        frames={wholeFrames,heldFrames,unknownFrames,mismatches.exchange(0,std::memory_order_relaxed),wholeSeen,heldSeen,stepsDiffered,
+                wholeSeen ? float(wholeMoved/wholeSeen) : 0.f,heldSeen ? float(heldMoved/heldSeen) : 0.f};
+        wholeFrames=heldFrames=unknownFrames=wholeSeen=heldSeen=stepsDiffered=0; wholeMoved=heldMoved=0;
+    } catch(...) { }
+    return frames;
 }
 
 bool TakeSeen() noexcept { return seen.exchange(false,std::memory_order_acq_rel); }

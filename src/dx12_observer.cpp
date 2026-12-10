@@ -6,6 +6,7 @@
 #include "cockpit_vr.h"
 #include "dx12_draw_recorder.h"
 #include "dx12_frame_map.h"
+#include "eye_time.h"
 #include "frame_timing12.h"
 #include "hud_redirect.h"
 #include "scene_constants.h"
@@ -153,6 +154,8 @@ void Initialize() {
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);
+            // Both eyes of an alternate-eye pair from one game step (eye_time.h); one-frame stereo has them from one frame.
+            if(!hudredirect::ReplayRequested() && eyetime::Requested() && eyetime::Install(Log)) cockpit::SetStepQuery(&eyetime::Recent);
             // One-frame stereo (lab): g_scene tracking from the device's creation on, so the root signatures and
             // constant views the game creates at start-up are known (research instrumentation excludes it).
             if(hudredirect::ReplayRequested() && !state.frameMap && !state.drawRecorder) sceneconstants::InstallAtDeviceCreation(Log);

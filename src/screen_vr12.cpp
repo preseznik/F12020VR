@@ -9,6 +9,7 @@
 #include "cockpit_vr.h"
 #include "video_playback.h"
 #include "d3d12_copy.h"
+#include "eye_time.h"
 #include "frame_timing12.h"
 #include "headset_resolution.h"
 #include "hud_placement.h"
@@ -302,6 +303,14 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
                 t.frameSum/t.frames,t.frameMax,1000.0*t.frames/window,1000.0*double(state.pairs-t.pairsAtStart)/window,
                 1000.0*double(state.xr.ScreenSubmitted()-t.screenAtStart)/window,t.waits ? t.headsetWait/t.waits : 0.0,t.headsetWaitMax,
                 state.copier.TakeWaitedMs()*1000.0/window,t.ourMs/t.frames,t.ourMax,skipped,submitted);
+    if(log && state.stereo && !state.oneFrame) {
+        // Each pair from one game step (eye_step.h): the game's steps, and what the main view's frames turned out to be.
+        const auto steps=eyetime::Take();
+        const auto frames=cockpit::TakeStepFrames();
+        log("XR eye steps game whole=%u held=%u plain=%u frames whole=%u held=%u unknown=%u refused=%u camera whole=%u held=%u differed=%u moved_mm whole=%.2f held=%.3f",
+            steps.whole,steps.held,steps.plain,frames.whole,frames.held,frames.unknown,frames.mismatches,frames.wholeSeen,frames.heldSeen,frames.differed,
+            double(frames.wholeMoved)*1000.0,double(frames.heldMoved)*1000.0);
+    }
     if(log && state.oneFrame) {
         auto& r=state.replay;
         const auto tracked=sceneconstants::TakeCounts();
@@ -458,6 +467,8 @@ void PublishEye(ScreenState& state,unsigned eye) {
     }
     cockpit::Publish(request);
     state.expectEye=eye; state.expectId=request.id;
+    // Both eyes of the pair from one game step (eye_time.h); one-frame stereo has them from one frame already.
+    if(!state.oneFrame) eyetime::Hold();
     // Graphics > Performance: one game frame of each pair reuses the other's mirrors and reflections. The skipped eye
     // alternates by pair, so the frames that render them (0, 3, 4, 7, 8, ...) meet every phase of the game's own
     // alternating modes (mirrors every other frame, one cube face or axis per frame); skipping the same eye every pair
