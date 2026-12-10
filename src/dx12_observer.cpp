@@ -20,6 +20,7 @@
 #include "cockpit_wheel.h"
 #include "rumble.h"
 #include "video_playback.h"
+#include "wheel_instances.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -145,6 +146,8 @@ void Initialize() {
         }
         // Direct start (direct_start.h): the benchmark start with the player driving, in VR and on the monitor.
         if(directstart::Requested()) directstart::Install(Log);
+        // One controller per bound wheel (wheel_instances.h), wherever the session wrote driving presets.
+        wheelinstances::Install(Log);
         // Controller rumble (rumble.h): the game's rumble stronger, engine and braking rumble from its UDP telemetry, in
         // VR and on the monitor.
         if(rumble::Requested()) rumble::Install(Log);

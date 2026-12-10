@@ -1,4 +1,5 @@
 #include "vr_menu_input.h"
+#include "wheel_instances.h"
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 #include <Xinput.h>
@@ -390,6 +391,7 @@ struct Wheel {
     std::string guid,name;
     std::array<bool,128> down{};
     unsigned failures{};
+    bool reported{}; // its first state went to the log (wheel_instances.h)
 };
 std::vector<Wheel> wheels; // the frame path's own
 // Looking for wheels (EnumDevices) takes about 200 ms: on the frame path it stalled the headset every 20 s. A thread
@@ -419,7 +421,10 @@ BOOL CALLBACK CollectDevice(const DIDEVICEINSTANCEW* instance,void* context) {
 // The scan thread: the attached game controllers not opened yet (known), opened in opened.
 void OpenWheels(IDirectInput8W* input,HWND window,std::vector<std::string>& known,std::vector<Wheel>& opened) {
     std::vector<DIDEVICEINSTANCEW> found;
-    if(FAILED(input->EnumDevices(DI8DEVCLASS_GAMECTRL,&CollectDevice,&found,DIEDFL_ATTACHEDONLY))) return;
+    {
+        wheelinstances::Unfiltered every; // buttons are read on every controller, also one the game is not shown
+        if(FAILED(input->EnumDevices(DI8DEVCLASS_GAMECTRL,&CollectDevice,&found,DIEDFL_ATTACHEDONLY))) return;
+    }
     for(const auto& instance:found) {
         wchar_t text[64]{};
         if(!StringFromGUID2(instance.guidInstance,text,64)) continue;
@@ -486,6 +491,11 @@ void ReadWheels(const vrmenu::WheelBindings& bindings,bool listening,Frame& fram
         if(FAILED(wheel.device->Poll())) wheel.device->Acquire();
         if(FAILED(wheel.device->GetDeviceState(sizeof(state),&state))) { ++wheel.failures; continue; }
         wheel.failures=0;
+        if(!wheel.reported) {
+            wheel.reported=true;
+            const long axes[8]={state.lX,state.lY,state.lZ,state.lRx,state.lRy,state.lRz,state.rglSlider[0],state.rglSlider[1]};
+            wheelinstances::Report(wheel.name.c_str(),wheel.guid.c_str(),axes);
+        }
         for(int b=0;b<128;++b) {
             const bool down=(state.rgbButtons[b]&0x80)!=0;
             if(down && !wheel.down[b]) {

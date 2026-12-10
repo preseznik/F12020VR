@@ -430,6 +430,7 @@ Public Class VrSession
             If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
             DirectAssists.Configure(start, settings, direct)
             RumbleLaunch.Configure(start, settings, telemetry)
+            SessionPresets.Configure(start, presets)
             If stereo Then
                 start.Environment("F12020VR_STEREO") = "1"
                 start.Environment("F12020VR_HUD") = settings.HudEnvironment()
@@ -515,6 +516,7 @@ Public Class VrSession
     ' chosen. A driving controls file that can't be read leaves F1 2020's presets as they are, as session.txt says.
     Private Function DrivingPresets(directStart As Boolean, logFolder As String) As SessionPresets
         Dim line As String
+        Dim bindings = ""
         Dim result = SessionPresets.Empty()
         Try
             Dim controls = If(options.DrivingControlsFile <> "", DrivingControls.LoadFile(options.DrivingControlsFile), DrivingControls.Load(context))
@@ -525,12 +527,18 @@ Public Class VrSession
             Else
                 result = SessionPresets.Build(controls, ControllerPresets.Folder(context))
                 line = result.Describe()
+                ' Each binding as it went into the presets, so a session's log alone tells what an axis was bound as.
+                Dim number = Function(value As Decimal) value.ToString("0.##", Globalization.CultureInfo.InvariantCulture)
+                bindings = String.Join("; ", controls.Bindings.Select(Function(b) b.Device & ": " & b.Action & "=" & b.Input & " " & b.Calibration & " " &
+                                                                         number(b.DeadZone) & "-" & number(b.Saturation)))
             End If
         Catch ex As IOException
             line = "not applied: " & ex.Message
             result = SessionPresets.Empty()
         End Try
-        File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"driving_controls=" & line.Replace(Environment.NewLine, " ")})
+        File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"driving_controls=" & line.Replace(Environment.NewLine, " "),
+                                                                     "driving_bindings=" & bindings.Replace(vbCr, " ").Replace(vbLf, " "),
+                                                                     "driving_wheels=" & result.Wheels})
         Return result
     End Function
 
@@ -571,6 +579,7 @@ Public Class VrSession
         If direct Then start.Environment("F12020VR_DIRECT_START") = "1" Else start.Environment.Remove("F12020VR_DIRECT_START")
         DirectAssists.Configure(start, settings, direct)
         RumbleLaunch.Configure(start, settings, telemetry)
+        SessionPresets.Configure(start, presets)
         For Each pair In options.ResearchEnvironment
             start.Environment(pair.Key) = pair.Value
         Next

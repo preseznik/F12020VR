@@ -34,6 +34,11 @@ Public NotInheritable Class SessionPresets
     Public ReadOnly Property Files As New List(Of PresetFile)
     ' Devices with launcher bindings or force feedback that F1 2020 has no preset file for.
     Public ReadOnly Property Unmatched As New List(Of String)
+    ' The DirectInput instances the bindings in the written presets were made on, by product:
+    ' "{product}={instance},{instance};{product}={instance}" (F12020VR_WHEELS, src/wheel_rule.h). F1 2020 gives a preset to
+    ' every controller of its product, and a wheel base can be two of them (a Fanatec CSL DD is "FANATEC Wheel" twice):
+    ' the session shows the game only the bound ones.
+    Public Property Wheels As String = ""
 
     Private Shared ReadOnly DeviceTag As New Regex("<Device\s+name=""[^""<>]{1,64}""\s+typeid=""(?<type>[^""<>]{1,64})""", RegexOptions.CultureInvariant)
     Private Shared ReadOnly MapBlock As New Regex("(?<open><ActionMap\b[^>]*>)(?<body>.*?)(?<indent>[ \t]*)</ActionMap>", RegexOptions.CultureInvariant Or RegexOptions.Singleline)
@@ -64,6 +69,12 @@ Public NotInheritable Class SessionPresets
             Dim bindings = controls.Bindings.Where(Function(b) String.Equals(b.DeviceType, device.Type, StringComparison.OrdinalIgnoreCase)).
                 GroupBy(Function(b) b.Action).Select(Function(g) g.First()).ToList()
             Dim feedback = controls.FeedbackFor(device.Type)
+            Dim written = byType.ContainsKey(device.Type) OrElse (CanAdd(device.Type) AndAlso bindings.Count > 0)
+            If written AndAlso CanAdd(device.Type) AndAlso bindings.Count > 0 Then
+                Dim instances = controls.Bindings.Where(Function(b) String.Equals(b.DeviceType, device.Type, StringComparison.OrdinalIgnoreCase)).
+                    Select(Function(b) b.DeviceId.ToUpperInvariant()).Distinct().ToList()
+                result.Wheels &= If(result.Wheels = "", "", ";") & device.Type.ToUpperInvariant() & "=" & String.Join(",", instances)
+            End If
             If byType.TryGetValue(device.Type, file) Then
                 result.Files.Add(New PresetFile With {.Name = file.Name, .Device = device.Name, .Original = file.Bytes, .Applied = Rewrite(file.Bytes, bindings, feedback),
                                                       .Actions = bindings.Count, .Feedback = feedback IsNot Nothing})
@@ -219,6 +230,11 @@ Public NotInheritable Class SessionPresets
         Catch ex As XmlException
             Throw New IOException("An F1 2020 preset could not be rewritten: " & ex.Message, ex)
         End Try
+    End Sub
+
+    ' The session's F12020VR_WHEELS: set when presets for DirectInput devices were written, removed otherwise.
+    Public Shared Sub Configure(start As ProcessStartInfo, presets As SessionPresets)
+        If presets IsNot Nothing AndAlso presets.Wheels <> "" Then start.Environment("F12020VR_WHEELS") = presets.Wheels Else start.Environment.Remove("F12020VR_WHEELS")
     End Sub
 
     ' session.txt's driving_controls line.

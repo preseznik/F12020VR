@@ -5,6 +5,9 @@
 - **Depth in 3D is right while the car moves.** Both eyes of each picture now show the same moment of the game.
   Before, the right eye was a game frame later than the left, so the world beside the track looked too close on the
   left and inside out on the right, the more the faster the car went.
+- **Wheels that Windows lists as two controllers** (a Fanatec CSL DD is "FANATEC Wheel" twice): F1 2020 is shown
+  only the one your bindings were made on. Both took the bindings before, which can hold throttle and brake half
+  pressed in Practice and Race starts.
 - **Trackside video walls show one picture in 3D.** Each eye used to see the other eye's view on them, two pictures
   that would not come together.
 
