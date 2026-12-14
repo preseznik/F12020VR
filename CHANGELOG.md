@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **CPU in the headset's performance strip** (**Settings → Diagnostics → FPS, GPU + CPU usage**): next to FPS and GPU,
+  the processor's load, the higher of the game's busiest thread and all cores together; near 100 % the processor holds
+  the frame rate back. The session's performance summary records it too.
+- **Change camera works in Practice and Race starts** (**Launcher → Session**): F1 2020's benchmark start, which these
+  starts use, blocked every camera control all session. The bound camera button, look behind and look left/right now
+  work as in a normal race.
+- **Settings in the pause menu of Practice and Race starts**: the pause menu had only Quit. It now has F1 2020's
+  Preferences tab as in a normal race (assists, controls and force feedback, audio, graphics, camera and more).
+
 ## 0.0.3 (Experimental)
 
 - **Upscaling with AMD FSR 1** (**Graphics → VR rendering → Upscaling**, off by default): below a 3D render scale of

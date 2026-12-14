@@ -17,7 +17,7 @@ Imports System.Windows.Forms
 ' --lab-recenter-at <seconds> (a recenter request as a bound
 ' controller button would make), --lab-toggle-vr-at <seconds> (the same for Toggle VR), --driving-controls <json> (Controls > Driving's file for this session),
 ' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
-' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --vr-screen
+' --performance-display off|follow|fixed (Settings > Diagnostics > FPS, GPU + CPU usage for this session), --vr-screen
 ' <distance>,<size> (Graphics > VR screen for this session: 1.5-6 m, 50-200 %), --lab-stop-vr-at
 ' <seconds> (Stop VR as the launcher's button makes it, that long after the game started) and
 ' --assists ai=85,gearbox=automatic,braking=off,abs=on,tc=off,line=corners,damage=full,flashbacks=off (Launcher >

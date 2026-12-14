@@ -15,6 +15,9 @@
 // own DifficultySystem settings, so Install also hooks DifficultySystem::getSetting (adb0b0, a thunk in
 // direct_start_x64.asm) and answers the chosen ones (AI strength, assists, damage, flashbacks) for the primary player.
 // Nothing is written to the player's profile; the game's other settings stay as they are.
+// Two more benchmark limits go (docs/research/direct-start.md): onSessionEnter's inhibit of every camera control (e075d6,
+// nop), so the player's change-camera and look buttons work, and the pause menu's Quit-only branch for GameModeBenchmark
+// (c88288), which now shows the Settings tab a normal offline session has (controls, graphics, audio and more).
 namespace f12020vr::directstart {
 using Logger=void (*)(const char*,...);
 // F12020VR_DIRECT_START=1, or the lab's F12020VR_RESEARCH_DIRECT_START=1.

@@ -1,4 +1,5 @@
 #include "frame_timing12.h"
+#include "cpu_usage.h"
 #include "gpu_usage.h"
 #include "performance_summary.h"
 #include <dxgi1_4.h>
@@ -17,6 +18,7 @@ struct State {
     LONGLONG frequency{};
     perf::SessionPerformance summary;
     GpuUsageSampler gpu;
+    CpuUsageSampler cpu;
     std::filesystem::path output;
     ULONGLONG nextWrite{};
 };
@@ -69,6 +71,7 @@ bool Start(ID3D12Device* device,IDXGISwapChain* chain,const std::filesystem::pat
         identity.headsetWidth=headset.width; identity.headsetHeight=headset.height; identity.scale=headset.scale;
         created->thread=GetCurrentThreadId(); created->output=output;
         created->gpu.Start(ids);
+        created->cpu.Start();
         state=created.release();
         Write(false); state->nextWrite=GetTickCount64()+WriteInterval;
         return true;
@@ -85,7 +88,7 @@ void Submitted(bool stereo) noexcept { if(Owner()) state->summary.Submitted(ster
 void Presented(LONGLONG started) noexcept {
     if(!Owner()) return;
     const auto now=Now();
-    state->summary.GamePresent(Milliseconds(now),Milliseconds(now-started),state->gpu.Percent());
+    state->summary.GamePresent(Milliseconds(now),Milliseconds(now-started),state->gpu.Percent(),state->cpu.Percent());
     const auto tick=GetTickCount64();
     if(tick>=state->nextWrite) { Write(false); state->nextWrite=tick+WriteInterval; }
 }
@@ -93,11 +96,15 @@ void Presented(LONGLONG started) noexcept {
 bool DriverLoad() noexcept { return Owner() && state->gpu.UsesDriver(); }
 
 double GpuPercent() noexcept { return Owner() ? state->gpu.Percent() : -1.; }
+double CpuPercent() noexcept { return Owner() ? state->cpu.Percent() : -1.; }
+double CpuThreadPercent() noexcept { return Owner() ? state->cpu.ThreadPercent() : -1.; }
+double CpuTotalPercent() noexcept { return Owner() ? state->cpu.TotalPercent() : -1.; }
 
 void Stop() noexcept {
     if(!Owner()) return;
     Write(true);
     state->gpu.Stop();
+    state->cpu.Stop();
     delete state; state=nullptr;
 }
 }

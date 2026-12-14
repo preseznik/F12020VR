@@ -24,5 +24,10 @@ void Presented(LONGLONG started) noexcept;
 bool DriverLoad() noexcept;
 // The adapter's GPU load in percent as the summary records it (the headset's FPS / GPU strip), -1 while unknown.
 double GpuPercent() noexcept;
+// The processor's load (cpu_usage.h): the higher of the game's busiest thread and all processors together, and each
+// alone; -1 while unknown.
+double CpuPercent() noexcept;
+double CpuThreadPercent() noexcept;
+double CpuTotalPercent() noexcept;
 void Stop() noexcept;
 }

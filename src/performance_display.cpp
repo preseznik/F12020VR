@@ -16,20 +16,22 @@ std::array<unsigned char,7> Glyph(char c) {
     case 'F':return {31,16,16,30,16,16,16};case 'P':return {30,17,17,30,16,16,16};
     case 'S':return {15,16,16,14,1,1,30};case 'G':return {14,17,16,23,17,17,14};
     case 'U':return {17,17,17,17,17,17,14};case 'N':return {17,25,25,21,19,19,17};
-    case 'A':return {14,17,17,31,17,17,17};case '/':return {1,2,2,4,8,8,16};
+    case 'A':return {14,17,17,31,17,17,17};case 'C':return {14,17,16,16,16,17,14};
+    case '/':return {1,2,2,4,8,8,16};
     case '.':return {0,0,0,0,0,12,12};case '%':return {25,25,2,4,8,19,19};
     default:return {};
     }
 }
 }
-std::vector<uint32_t> PerformanceStrip::Pixels(double fps,double displayHz,double gpu) {
+std::vector<uint32_t> PerformanceStrip::Pixels(double fps,double displayHz,double gpu,double cpu) {
     std::vector<uint32_t> pixels(Width*Height,Background);
     for(unsigned y=0;y<Height;++y) for(unsigned x=0;x<4;++x) pixels[y*Width+x]=Accent;
-    char text[64],a[24],rate[16],b[24];
+    char text[80],a[24],rate[16],b[24],c[24];
     if(!(fps>=0)) strcpy_s(a,"N/A"); else sprintf_s(a,"%.1f",fps);
     if(displayHz>0 && displayHz<1000) sprintf_s(rate,"/%.0f",displayHz); else rate[0]=0;
     if(!(gpu>=0)) strcpy_s(b,"N/A"); else sprintf_s(b,"%.0f%%",gpu);
-    sprintf_s(text,"FPS %s%s  GPU %s",a,rate,b);
+    if(!(cpu>=0)) strcpy_s(c,"N/A"); else sprintf_s(c,"%.0f%%",cpu);
+    sprintf_s(text,"FPS %s%s  GPU %s  CPU %s",a,rate,b,c);
     const size_t fpsEnd=4+strlen(a)+strlen(rate);
     const bool dipping=fps>=0 && displayHz>0 && displayHz<1000 && fps<.95*displayHz;
     unsigned left=16;
@@ -41,7 +43,7 @@ std::vector<uint32_t> PerformanceStrip::Pixels(double fps,double displayHz,doubl
     }
     return pixels;
 }
-ID3D11Texture2D* PerformanceStrip::Render(ID3D11Device* device,uint64_t now,double gpu,double displayHz) noexcept {
+ID3D11Texture2D* PerformanceStrip::Render(ID3D11Device* device,uint64_t now,double gpu,double displayHz,double cpu) noexcept {
     try {
         if(!device) return nullptr;
         if(!texture_) {
@@ -51,7 +53,7 @@ ID3D11Texture2D* PerformanceStrip::Render(ID3D11Device* device,uint64_t now,doub
             drawn_=false;
         }
         if(drawn_ && now-updated_<1000) return texture_.Get();
-        const auto pixels=Pixels(rate_.Fps(),displayHz,gpu);
+        const auto pixels=Pixels(rate_.Fps(),displayHz,gpu,cpu);
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> context; device->GetImmediateContext(&context);
         // The game may have predication set; the upload must not be skipped by it.
         Microsoft::WRL::ComPtr<ID3D11Predicate> predicate; BOOL predicateValue{};

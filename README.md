@@ -86,8 +86,8 @@ force feedback working. Picture options are under **Graphics**: **Graphics
 preset** (VR Ultra to VR Potato, and **Recommend for this PC** from your last
 3D session's frame rate), **VR rendering** (render scale, field of view, helmet
 view, anti-aliasing), **Quality settings** and **VR HUD**. **Settings →
-Diagnostics → FPS + GPU usage** shows the frame rate and the graphics card's
-load in the headset while you try them.
+Diagnostics → FPS, GPU + CPU usage** shows the frame rate and the graphics card's
+and processor's load in the headset while you try them.
 
 ## If something goes wrong
 

@@ -474,7 +474,8 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     perf.space=space_; perf.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
     perf.subImage.swapchain=eyes_[4].handle;
     perf.subImage.imageRect.extent={int32_t(eyes_[4].width),int32_t(eyes_[4].height)};
-    perf.size=perfFollow_ ? XrExtent2Df{.75f*perfScale,.075f*perfScale} : XrExtent2Df{1.f*perfScale,.1f*perfScale}; // 10:1, the strip's 640x64
+    // 13:1, the strip's 832x64: GRID2VR's 640x64 at .75 m or 1 m wide, made wider for CPU with the same text size.
+    perf.size=perfFollow_ ? XrExtent2Df{.975f*perfScale,.075f*perfScale} : XrExtent2Df{1.3f*perfScale,.1f*perfScale};
     if(complete && eyes_[4].completed) {
         try {
             perf.pose=perfFollow_ ? math::OffsetPose(math::CenterPose(views_),{0,-.45f*perfScale,-1.5f*perfScale}) :

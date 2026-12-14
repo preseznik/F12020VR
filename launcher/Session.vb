@@ -166,7 +166,7 @@ Public Class VrSessionOptions
     Public Property SteadyCamera As Boolean?
     ' Lab runs: Graphics > VR rendering > Upscaling (FSR 1) on or off for this session only (Nothing = the saved choice).
     Public Property Upscale As Boolean?
-    ' Lab runs: Settings > Diagnostics > FPS + GPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
+    ' Lab runs: Settings > Diagnostics > FPS, GPU + CPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
     Public Property PerformanceDisplay As String = ""
     ' Lab runs: Graphics > VR screen for this session only, distance in cm and size in % (0 = the saved choices).
     Public Property ScreenDistanceCm As Integer
@@ -434,7 +434,7 @@ Public Class VrSession
             start.Environment("F12020VR_STEADY_CAMERA") = If(settings.VrSteadyCamera, "1", "0")
             ' Graphics > VR screen: the virtual screen's width and distance (src/screen_settings.h Placement).
             start.Environment("F12020VR_SCREEN") = settings.ScreenEnvironment()
-            ' Settings > Diagnostics > FPS + GPU usage: the headset's strip in 3D (src/screen_vr12.cpp).
+            ' Settings > Diagnostics > FPS, GPU + CPU usage: the headset's strip in 3D (src/screen_vr12.cpp).
             If stereo AndAlso settings.PerformanceDisplay <> "off" Then start.Environment("F12020VR_PERFORMANCE_DISPLAY") = settings.PerformanceDisplay
             ' Controls > Driving > Cockpit steering wheel: Follow turns the cockpit wheel with the real one (src/cockpit_wheel.h).
             Dim rotation = settings.WheelRotationEnvironment()

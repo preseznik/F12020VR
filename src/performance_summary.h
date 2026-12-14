@@ -84,8 +84,8 @@ public:
     void CpuViews(double center,double left,double right) {
         cpuView_[0].Add(center);cpuView_[1].Add(left);cpuView_[2].Add(right);
     }
-    // Present returned at nowMs. gpuPercent is the latest one-second sample (-1 if none).
-    void Boundary(double nowMs,double presentMs,double gpuPercent) {
+    // Present returned at nowMs. gpuPercent and cpuPercent (cpu_usage.h) are the latest one-second samples (-1 if none).
+    void Boundary(double nowMs,double presentMs,double gpuPercent,double cpuPercent=-1) {
         const bool stereo=frameStereo_ && !frameScreen_;
         if (stereo) ++stereoFrames_;
         if (frameScreen_) ++screenFrames_;
@@ -107,6 +107,7 @@ public:
                 const double busy=windowIntervals_?windowBusy_/double(windowIntervals_):-1;
                 fps_.Add(fps);
                 if (gpuPercent>=0) gpu_.Add(gpuPercent);
+                if (cpuPercent>=0) cpuLoad_.Add(cpuPercent);
                 // A median can hold the headset rate while some seconds drop.
                 // Each slow second keeps its own GPU or CPU evidence.
                 if (periodMs_>0 && fps<TargetFps()*DipThreshold) ++slow_[static_cast<unsigned>(ClassifySlow(gpuPercent,CpuEvidence(blocked,gpuPercent>=0)))];
@@ -119,10 +120,10 @@ public:
     // A game frame's Present returned at nowMs (F12020VR's DX12 path). Alternate-eye 3D renders a headset frame as two
     // game frames, so each Present adds its time and the boundary closes only at the Present after a headset frame
     // was submitted: one frame here is one headset frame, its blocked time xrWaitFrame plus every Present in it.
-    void GamePresent(double nowMs,double presentMs,double gpuPercent) {
+    void GamePresent(double nowMs,double presentMs,double gpuPercent,double cpuPercent=-1) {
         if (std::isfinite(presentMs) && presentMs>=0) presentSinceBoundaryMs_+=presentMs;
         if (!frameStereo_ && !frameScreen_) return;
-        Boundary(nowMs,presentSinceBoundaryMs_,gpuPercent);presentSinceBoundaryMs_=0;
+        Boundary(nowMs,presentSinceBoundaryMs_,gpuPercent,cpuPercent);presentSinceBoundaryMs_=0;
     }
     void GpuFrame(const std::array<double,GpuSegments>& segments) {
         ++gpuFrames_;for (unsigned i=0;i<GpuSegments;++i) gpuSegment_[i].Add(segments[i]);
@@ -154,6 +155,7 @@ public:
     unsigned TimelineBuckets() const {return buckets_;}
     const FramesPerSecond& Fps() const {return fps_;}
     const Percent& GpuPercent() const {return gpu_;}
+    const Percent& CpuPercent() const {return cpuLoad_;}
     uint64_t StereoFrames() const {return stereoFrames_;}
     uint64_t GpuFrames() const {return gpuFrames_;}
 
@@ -186,6 +188,8 @@ public:
         for (unsigned i=0;i<GpuSegments;++i) out+=",\""+std::string(names[i])+"\":"+Stats(gpuSegment_[i]);
         out+="},\"gpuPercent\":{\"samples\":"+std::to_string(gpu_.Count())+",\"p50\":"+Number(gpu_.Percentile(.5));
         out+=",\"p95\":"+Number(gpu_.Percentile(.95))+"}";
+        out+=",\"cpuPercent\":{\"samples\":"+std::to_string(cpuLoad_.Count())+",\"p50\":"+Number(cpuLoad_.Percentile(.5));
+        out+=",\"p95\":"+Number(cpuLoad_.Percentile(.95))+"}";
         out+=",\"limit\":\"";out+=LimitName(Estimate());
         const auto slow=SlowWindows();
         out+="\",\"dips\":{\"threshold\":"+Number(DipThreshold)+",\"slowWindows\":"+std::to_string(slow);
@@ -242,7 +246,7 @@ private:
     std::array<Milliseconds,3> cpuView_;
     std::array<Milliseconds,GpuSegments> gpuSegment_;
     FramesPerSecond fps_;
-    Percent gpu_;
+    Percent gpu_,cpuLoad_;
     uint64_t stereoFrames_{},screenFrames_{},gpuFrames_{},gpuDropped_{},gpuDisjoint_{},windowFrames_{},windowIntervals_{};
     uint64_t peakCommittedMb_{},peakAddressMb_{},addressLimitMb_{};
     std::array<uint64_t,5> slow_{}; // indexed by Limit

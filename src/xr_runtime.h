@@ -86,7 +86,7 @@ public:
         bool acquired_{};
     };
 
-    static constexpr uint32_t SeatPanelWidth=768,SeatPanelHeight=1024,PerfPanelWidth=640,PerfPanelHeight=64;
+    static constexpr uint32_t SeatPanelWidth=768,SeatPanelHeight=1024,PerfPanelWidth=832,PerfPanelHeight=64;
     explicit XrRuntime(Logger logger=nullptr) noexcept : logger_(logger) {}
     ~XrRuntime();
     XrRuntime(const XrRuntime&) = delete;

@@ -72,7 +72,7 @@ add_custom_target(fsr_shaders DEPENDS "${FSR_SHADERS}/fsr_easu_cs.h" "${FSR_SHAD
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
   src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   src/video_playback.cpp src/dx12_draw_recorder.cpp src/dx12_frame_map.cpp src/hud_redirect.cpp src/scene_constants.cpp
-  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/research_threads.cpp src/fsr_upscale.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp
+  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/cpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/research_threads.cpp src/fsr_upscale.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
 target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi" "${FSR_SHADERS}" "${FSR_INCLUDE}")
 add_dependencies(f12020vr_dxgi fsr_shaders)
@@ -121,6 +121,7 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_unit_test(vr_menu_test vr_menu_keys)
   add_unit_test(headset_resolution_test headset_resolution_crop)
   add_unit_test(gpu_usage_test gpu_usage_sampler src/gpu_usage.cpp)
+  add_unit_test(cpu_usage_test cpu_usage_sampler src/cpu_usage.cpp)
   target_link_libraries(gpu_usage_test PRIVATE pdh.lib dxgi.lib)
   add_unit_test(vr_menu_panel_test vr_menu_panel_image src/vr_menu_panel.cpp src/screenshot.cpp)
   target_link_libraries(vr_menu_panel_test PRIVATE gdiplus.lib)

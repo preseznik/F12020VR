@@ -189,8 +189,8 @@ Public Class LauncherSettings
     ' "Other OpenXR runtime": a 64-bit OpenXR runtime manifest the player browsed to, for headsets with their own runtime.
     Public Property OtherRuntimeManifest As String = ""
     Public Property DiagnosticLogging As Boolean = False
-    ' Settings > Diagnostics > FPS + GPU usage (GRID Autosport VR's performance display): a small strip in 3D with the
-    ' frame rate against the headset's and the GPU's load, below the view ("follow") or below the HUD's place ("fixed").
+    ' Settings > Diagnostics > FPS, GPU + CPU usage (GRID Autosport VR's performance display): a small strip in 3D with the
+    ' frame rate against the headset's, the GPU's load and the CPU's, below the view ("follow") or below the HUD's place ("fixed").
     Public Shared ReadOnly PerformanceDisplays As String() = {"off", "follow", "fixed"}
     Public Property PerformanceDisplay As String = "off"
     Public Property VrRenderScale As Integer = 100

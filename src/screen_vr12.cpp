@@ -647,7 +647,7 @@ bool MenuFrame(ScreenState& state) {
     return state.pair->ShowSeatPanel(state.panelPose,.36f,.48f);
 }
 
-// Settings > Diagnostics > FPS + GPU usage: "FPS 89.9/90  GPU 72%" (amber below 95% of the headset's rate) below the
+// Settings > Diagnostics > FPS, GPU + CPU usage: "FPS 89.9/90  GPU 72%  CPU 45%" (amber below 95% of the headset's rate) below the
 // view or the HUD's place, after a complete pair. Redrawn once a second; between redraws the last picture is copied into
 // each new swapchain image. Lab captures save the first few pictures (xr-sim cannot capture D3D12 layers).
 bool PerfFrame(ScreenState& state) {
@@ -655,8 +655,8 @@ bool PerfFrame(ScreenState& state) {
     const bool redraw=!state.perfDrawn || now-state.perfDrawn>=1000;
     if(redraw) {
         const XrDuration period=state.xr.DisplayPeriod();
-        const double fps=state.perfRate.Fps(),displayHz=period>0 ? 1e9/double(period) : 0.,gpu=frametiming12::GpuPercent();
-        const auto pixels=PerformanceStrip::Pixels(fps,displayHz,gpu);
+        const double fps=state.perfRate.Fps(),displayHz=period>0 ? 1e9/double(period) : 0.,gpu=frametiming12::GpuPercent(),cpu=frametiming12::CpuPercent();
+        const auto pixels=PerformanceStrip::Pixels(fps,displayHz,gpu,cpu);
         state.perfPixels.resize(pixels.size()*4);
         for(size_t i=0;i<pixels.size();++i) {
             const uint32_t rgba=pixels[i]; auto* bgra=state.perfPixels.data()+i*4;
@@ -664,7 +664,8 @@ bool PerfFrame(ScreenState& state) {
         }
         state.perfDrawn=now;
         if(auto log=logger.load(); log && (state.perfDraws<3 || state.perfDraws%60==0))
-            log("XR FPS / GPU strip fps=%.1f display_hz=%.1f gpu=%.0f%% follow=%u",fps,displayHz,gpu,unsigned(state.perfFollow));
+            log("XR FPS / GPU / CPU strip fps=%.1f display_hz=%.1f gpu=%.0f%% cpu=%.0f%% (busiest_thread=%.0f%% all=%.0f%%) follow=%u",fps,displayHz,gpu,cpu,
+                frametiming12::CpuThreadPercent(),frametiming12::CpuTotalPercent(),unsigned(state.perfFollow));
         ++state.perfDraws;
         if(state.captureRequested && !state.folder.empty() && state.perfCaptures<3) {
             const auto image=screenshot::Bmp(PerformanceStrip::Width,PerformanceStrip::Height,state.perfPixels.data(),PerformanceStrip::Width*4,false);

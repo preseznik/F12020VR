@@ -216,6 +216,58 @@ void LogAssistReads() noexcept {
     logger("Direct start assists: reads answered by lights out:%s",reads);
 }
 
+// The player's camera controls (docs/research/direct-start.md, "The camera button"). GameModeBenchmark::onSessionEnter
+// also inhibits every camera control of every car for reason 0, BenchmarkMode (RacingVehicleCameraManagerInputControls
+// at 25e2e58, 18d00b0(controls, 0)): change camera, look behind, look left and right, free look. A normal race clears
+// its start's inhibit when the start lights end, but those state exits are skipped in benchmark mode, so the block
+// stays all session. The call becomes a 5-byte nop: the controls work as in a normal race.
+constexpr uintptr_t CameraBlockRva=0xe075d6;
+// mov dword [r14+be0],0; test rcx,rcx; je e075db; xor edx,edx
+constexpr uint8_t CameraBlockContext[]={0x41,0xc7,0x86,0xe0,0x0b,0x00,0x00,0x00,0x00,0x00,0x00,0x48,0x85,0xc9,0x74,0x07,0x33,0xd2};
+constexpr uint8_t CameraBlockCall[]={0xe8,0xd5,0x8a,0xac,0x00}; // call 18d00b0 (inhibit all controls)
+
+// Replaces code at rva after checking expected, and the bytes before it, against the game's.
+bool Replace(uintptr_t rva,const uint8_t* context,size_t contextSize,const uint8_t* expected,const uint8_t* replacement,size_t size,const char* what) noexcept {
+    if(!Same(rva-contextSize,context,contextSize) || !Same(rva,expected,size)) {
+        if(logger) logger("Direct start %s: unexpected code at RVA %llx; left as it is",what,static_cast<unsigned long long>(rva));
+        return false;
+    }
+    auto* site=reinterpret_cast<uint8_t*>(base+rva);
+    DWORD old{};
+    if(!VirtualProtect(site,size,PAGE_EXECUTE_READWRITE,&old)) {
+        if(logger) logger("Direct start %s: VirtualProtect %lu; left as it is",what,GetLastError());
+        return false;
+    }
+    std::memcpy(site,replacement,size);
+    DWORD ignored{};
+    VirtualProtect(site,size,old,&ignored);
+    FlushInstructionCache(GetCurrentProcess(),site,size);
+    return true;
+}
+
+void InstallCameraControls() noexcept {
+    if(Replace(CameraBlockRva,CameraBlockContext,sizeof(CameraBlockContext),CameraBlockCall,Nop5,sizeof(Nop5),"camera controls") && logger)
+        logger("Direct start camera controls: the player's camera buttons work (benchmark inhibit not set)");
+}
+
+// The pause menu's Settings tab (docs/research/direct-start.md, "The pause menu"). PauseAvailabilityViewModel's refresh
+// (c88060) clears its 34 entries, and for GameModeBenchmark turns on Quit alone and returns (mov byte [rbx+17],1; jmp
+// c88a70). The patch goes on to the Settings tab a normal offline session gets instead (c88a10..c88a6d: driving
+// assists, gameplay, on-screen display, controls, audio, graphics, camera, telemetry, Tobii, then Quit), with dl=0 for
+// the time-trial flag that path reads ([rsp+90], 0 in this branch) and ZF set, so Race Director ([rbx+9], setne) stays
+// off. Every other input of that path is computed before c88283. Restart, retire and flashback stay hidden.
+constexpr uintptr_t PauseQuitRva=0xc88288;
+// mov [rsp+a8],r12b; cmp [rbx+28],rsi; je c88884; test dil,dil; je c88299 (dil: the mode is GameModeBenchmark)
+constexpr uint8_t PauseContext[]={0x44,0x88,0xa4,0x24,0xa8,0x00,0x00,0x00,0x48,0x39,0x73,0x28,0x0f,0x84,0x01,0x06,0x00,0x00,0x40,0x84,0xff,0x74,0x11};
+constexpr uint8_t PauseQuitOnly[]={0xc6,0x43,0x17,0x01,0xe9,0xdf,0x07,0x00,0x00}; // mov byte [rbx+17],1; jmp c88a70
+constexpr uint8_t PauseSettings[]={0x31,0xd2,0xe9,0x81,0x07,0x00,0x00,0x90,0x90}; // xor edx,edx; jmp c88a10; nop; nop
+static_assert(sizeof(PauseQuitOnly)==sizeof(PauseSettings));
+
+void InstallPauseSettings() noexcept {
+    if(Replace(PauseQuitRva,PauseContext,sizeof(PauseContext),PauseQuitOnly,PauseSettings,sizeof(PauseSettings),"pause menu") && logger)
+        logger("Direct start pause menu: Settings tab added (controls, graphics, audio, assists and more)");
+}
+
 void InstallCamera() noexcept {
     if(!Same(UpdateRva,UpdateEntry,sizeof(UpdateEntry)) || !Same(InProgressCheckRva,InProgressCheck,sizeof(InProgressCheck)) || !Same(CycleRva,Cycle,sizeof(Cycle)) ||
        !Same(LightsCallRva,LightsCall,sizeof(LightsCall)) || !Same(SetCameraRva,SetCameraEntry,sizeof(SetCameraEntry)) ||
@@ -263,6 +315,8 @@ bool Install(Logger log) noexcept {
             if(log) log("Direct start: the benchmark start leaves the followed car to the player (BENCHMARK controller flag not set)");
             InstallAssists();
             InstallCamera();
+            InstallCameraControls();
+            InstallPauseSettings();
         });
     } catch(...) { }
     return installed;

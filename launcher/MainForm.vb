@@ -55,7 +55,7 @@ Partial Public Class MainForm
     Private seatForward As ValueSlider
     Private seatRight As ValueSlider
     Private ReadOnly diagnostics As New CheckBox With {.Name = "DiagnosticLogging", .Text = "Enable diagnostic logging", .AutoSize = True}
-    Private ReadOnly performanceDisplay As New ComboBox With {.Name = "PerformanceDisplay", .AccessibleName = "FPS and GPU usage in the headset", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
+    Private ReadOnly performanceDisplay As New ComboBox With {.Name = "PerformanceDisplay", .AccessibleName = "FPS, GPU and CPU usage in the headset", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly desktop As New Button With {.Name = "Launch", .Text = "Launch", .AutoSize = True}
     Private ReadOnly vr As New Button With {.Name = "LaunchVr", .Text = "Launch VR", .AutoSize = True}
     ' While a VR session runs, beside End session (SessionRequests).
@@ -673,8 +673,8 @@ Partial Public Class MainForm
         section.Controls.Add(Info("CompatibilityNote", "An OpenXR add-on that stops VR from starting can be turned off for F1 2020 only, when Launch VR offers it; here you see those and can turn them back on."))
     End Sub
 
-    ' Settings > Diagnostics > FPS + GPU usage (GRID Autosport VR's performance display, src/performance_display.h).
-    Public Const PerformanceDisplayHelp As String = "Shows the frame rate the headset gets (pairs of eyes each second, against its refresh rate) and the graphics card's load (its busiest engine, other programs included) on a small strip in 3D, below your view or below the HUD's place. The frame rate turns amber below 95 % of the headset's. N/A means not known yet. Applies to the next VR launch."
+    ' Settings > Diagnostics > FPS, GPU + CPU usage (GRID Autosport VR's performance display with a CPU figure, src/performance_display.h).
+    Public Const PerformanceDisplayHelp As String = "Shows the frame rate the headset gets (pairs of eyes each second, against its refresh rate), the graphics card's load (its busiest engine, other programs included) and the processor's load on a small strip in 3D, below your view or below the HUD's place. CPU is the game's busiest thread on its core, or all cores together (other programs included) when that is higher: near 100 % the processor holds the frame rate back. It often reads higher than Task Manager, which spreads the game's load over all cores. The frame rate turns amber below 95 % of the headset's. N/A means not known yet. Applies to the next VR launch."
 
     Private Sub BuildDiagnostics(body As Control)
         Dim section = LauncherLayout.Section(body, "Diagnostics")
@@ -684,7 +684,7 @@ Partial Public Class MainForm
         performanceDisplay.Items.AddRange({"Off", "Below your view", "Below the HUD"})
         performanceDisplay.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.PerformanceDisplays, settings.PerformanceDisplay))
         LauncherLayout.StyleChoice(performanceDisplay, Me)
-        LauncherLayout.Field(section, "FPS + GPU usage", performanceDisplay)
+        LauncherLayout.Field(section, "FPS, GPU + CPU usage", performanceDisplay)
         section.Controls.Add(Info("PerformanceDisplayNote", PerformanceDisplayHelp))
     End Sub
 
