@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.4 (Experimental)
+
 - **CPU in the headset's performance strip** (**Settings → Diagnostics → FPS, GPU + CPU usage**): next to FPS and GPU,
   the processor's load, the higher of the game's busiest thread and all cores together; near 100 % the processor holds
   the frame rate back. The session's performance summary records it too.
