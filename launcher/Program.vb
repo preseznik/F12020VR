@@ -13,7 +13,8 @@ Imports System.Windows.Forms
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
-' element|attribute|value, --steady-camera on|off, --lab-recenter-at <seconds> (a recenter request as a bound
+' element|attribute|value, --steady-camera on|off, --fsr on|off (Graphics > VR rendering > Upscaling for this session),
+' --lab-recenter-at <seconds> (a recenter request as a bound
 ' controller button would make), --lab-toggle-vr-at <seconds> (the same for Toggle VR), --driving-controls <json> (Controls > Driving's file for this session),
 ' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
 ' --performance-display off|follow|fixed (Settings > Diagnostics > FPS + GPU usage for this session), --vr-screen
@@ -130,7 +131,8 @@ Public Module Program
         Dim result As New VrSessionOptions With {.Research = arguments.Contains("--research"), .Diagnostics = arguments.Contains("--diagnostics"), .Stereo = If(arguments.Contains("--stereo"), True, If(arguments.Contains("--flat"), False, CType(Nothing, Boolean?))), .LabDx12 = arguments.Contains("--lab-dx12"),
                                                  .Background = arguments.Contains("--background"), .LabCapture = arguments.Contains("--lab-capture"),
                                                  .NoBackgroundPlay = arguments.Contains("--no-background-play"), .ConfirmAddOns = arguments.Contains("--confirm-addons"), .Desktop = arguments.Contains("--desktop"),
-                                                 .LighterReflections = arguments.Contains("--lighter-reflections"), .SharedOncePerPair = arguments.Contains("--shared-once-per-pair")}
+                                                 .LighterReflections = arguments.Contains("--lighter-reflections"), .SharedOncePerPair = arguments.Contains("--shared-once-per-pair"),
+                                                 .NoSharedOncePerPair = arguments.Contains("--no-shared-once-per-pair")}
         Dim scale = Argument(arguments, "--render-scale", "")
         If scale <> "" Then
             Dim percent As Integer
@@ -142,6 +144,11 @@ Public Module Program
         If steady <> "" Then
             If steady <> "on" AndAlso steady <> "off" Then Throw New ArgumentException("--steady-camera takes on or off.")
             result.SteadyCamera = steady = "on"
+        End If
+        Dim fsr = Argument(arguments, "--fsr", "")
+        If fsr <> "" Then
+            If fsr <> "on" AndAlso fsr <> "off" Then Throw New ArgumentException("--fsr takes on or off.")
+            result.Upscale = fsr = "on"
         End If
         Dim screenArgument = Argument(arguments, "--vr-screen", "")
         If screenArgument <> "" Then
@@ -175,6 +182,14 @@ Public Module Program
         End If
         result.LaunchMode = Argument(arguments, "--launch-mode", "")
         If result.LaunchMode <> "" AndAlso Not DirectStart.Modes.Contains(result.LaunchMode) Then Throw New ArgumentException("--launch-mode takes normal, practice or race.")
+        ' Lab: with --launch-mode and no --benchmark, --track and --weather pick the direct start's track and weather for this
+        ' session only (a still car on the grid in clear weather: shimmer, docs/research/foveated-rendering.md).
+        If result.LaunchMode <> "" AndAlso Argument(arguments, "--benchmark", "") = "" Then
+            result.DirectTrack = Argument(arguments, "--track", "")
+            If result.DirectTrack <> "" AndAlso Not DirectStart.Tracks.Any(Function(t) t.Id = result.DirectTrack) Then Throw New ArgumentException("--track takes one of " & String.Join(", ", DirectStart.Tracks.Select(Function(t) t.Id)) & ".")
+            result.DirectWeather = Argument(arguments, "--weather", "")
+            If result.DirectWeather <> "" AndAlso Not DirectStart.Weathers.Any(Function(w) w.Id = result.DirectWeather) Then Throw New ArgumentException("--weather takes one of " & String.Join(", ", DirectStart.Weathers.Select(Function(w) w.Id)) & ".")
+        End If
         result.Assists = Argument(arguments, "--assists", "")
         If result.Assists <> "" Then DirectAssists.Apply(New LauncherSettings(), result.Assists)
         result.QualityPreset = Argument(arguments, "--quality", "")

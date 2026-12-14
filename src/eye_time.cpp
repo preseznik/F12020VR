@@ -1,5 +1,6 @@
 #include "eye_time.h"
 #include "eye_step.h"
+#include "research_threads.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
@@ -28,6 +29,7 @@ std::atomic<unsigned> recent{}; // the last two frames' steps (eyestep::Step): t
 eyestep::PairSteps steps; // the game's main thread only
 
 void Tick(void*,double* step) noexcept {
+    if(researchthreads::Requested()) researchthreads::MarkTick();
     if(!step) return;
     const auto last=pairedAt.load(std::memory_order_relaxed);
     *step=steps.Next(*step,last && GetTickCount64()-last<=PairedMs);

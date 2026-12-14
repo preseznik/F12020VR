@@ -132,6 +132,21 @@ std::atomic<unsigned> redirects{},twinCount{};
 std::shared_mutex twinMutex;
 std::unordered_map<ID3D12PipelineState*,ID3D12PipelineState*> twins;
 
+// Lab (F12020VR_RESEARCH_VRS=2x2|2x4|4x4, docs/research/foveated-rendering.md): that shading rate for every bind of a
+// colour target at the eye's full size (the back buffer's), full rate for every other bind and for the HUD. The ceiling
+// of fixed foveation: what coarse shading over the whole eye would save. Compute passes (the tiled lighting) can't
+// shade coarser.
+D3D12_SHADING_RATE vrsRate=D3D12_SHADING_RATE_1X1;
+std::atomic<bool> vrsReported{};
+D3D12_SHADING_RATE ResearchVrsRate() noexcept {
+    wchar_t value[8]{};
+    if(GetEnvironmentVariableW(L"F12020VR_RESEARCH_VRS",value,8)!=3 || value[1]!=L'x') return D3D12_SHADING_RATE_1X1;
+    const auto axis=[](wchar_t c) { return c==L'1' ? 0 : c==L'2' ? 1 : c==L'4' ? 2 : -1; };
+    const int x=axis(value[0]),y=axis(value[2]);
+    if(x<0 || y<0 || std::abs(x-y)>1) return D3D12_SHADING_RATE_1X1; // 1x4 and 4x1 are no rates
+    return static_cast<D3D12_SHADING_RATE>((x<<2)|y); // D3D12_MAKE_COARSE_SHADING_RATE
+}
+
 // Per recording thread: the list it records, whether its HUD bind is switched and the pipeline the game set last.
 struct ThreadState { const void* list{}; bool switched{}; ID3D12PipelineState* pso{}; };
 thread_local ThreadState threadState;
@@ -513,6 +528,19 @@ void STDMETHODCALLTYPE SetTargets(ID3D12GraphicsCommandList* list,UINT count,con
     if(state.pso && wasSwitched!=switching) {
         if(auto* twin=Twin(state.pso)) realSetPso(list,switching ? twin : state.pso);
     }
+    if(vrsRate!=D3D12_SHADING_RATE_1X1) try {
+        ID3D12Resource* bound=count && targets && !switching ? TargetView(targets[0].ptr) : nullptr;
+        D3D12_RESOURCE_DESC desc{};
+        if(bound) desc=bound->GetDesc();
+        const auto width=backWidth.load(std::memory_order_relaxed),height=backHeight.load(std::memory_order_relaxed);
+        const bool coarse=bound && width && std::llabs(static_cast<long long>(desc.Width)-width)<=1 && std::llabs(static_cast<long long>(desc.Height)-height)<=1;
+        ComPtr<ID3D12GraphicsCommandList5> list5;
+        if(SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&list5)))) {
+            list5->RSSetShadingRate(coarse ? vrsRate : D3D12_SHADING_RATE_1X1,nullptr);
+            if(coarse && !vrsReported.exchange(true) && logger)
+                logger("VRS research: first coarse bind %llux%u format=%u",static_cast<unsigned long long>(desc.Width),desc.Height,unsigned(desc.Format));
+        }
+    } catch(...) { }
 }
 
 bool Hook(void* function,void* detour,void** original) {
@@ -543,6 +571,15 @@ bool Install(ID3D12Device* device,ID3D12CommandQueue* queue,IDXGISwapChain* chai
             logger=log; gameQueue=queue; replayDevice=device;
             sharedEnabled=SharedRequested();
             replayEnabled=ReplayRequested();
+            vrsRate=ResearchVrsRate();
+            if(vrsRate!=D3D12_SHADING_RATE_1X1) {
+                D3D12_FEATURE_DATA_D3D12_OPTIONS6 options{};
+                const bool supported=SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6,&options,sizeof options)) &&
+                    options.VariableShadingRateTier>=D3D12_VARIABLE_SHADING_RATE_TIER_1;
+                const bool additional=vrsRate==D3D12_SHADING_RATE_2X4 || vrsRate==D3D12_SHADING_RATE_4X2 || vrsRate==D3D12_SHADING_RATE_4X4;
+                if(log) log("VRS research: rate=0x%x tier=%d additional_rates=%d",unsigned(vrsRate),int(options.VariableShadingRateTier),int(options.AdditionalShadingRatesSupported));
+                if(!supported || (additional && !options.AdditionalShadingRatesSupported)) vrsRate=D3D12_SHADING_RATE_1X1;
+            }
             RefreshBackBuffers(chain);
             const auto initialized=MH_Initialize();
             if(initialized!=MH_OK && initialized!=MH_ERROR_ALREADY_INITIALIZED) { if(log) log("HUD redirect: MinHook=%d",initialized); return; }

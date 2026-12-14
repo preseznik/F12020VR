@@ -11,11 +11,13 @@
 #include "d3d12_copy.h"
 #include "eye_time.h"
 #include "frame_timing12.h"
+#include "fsr_upscale.h"
 #include "headset_resolution.h"
 #include "hud_placement.h"
 #include "hud_redirect.h"
 #include "last_frame.h"
 #include "performance_display.h"
+#include "research_threads.h"
 #include "scene_constants.h"
 #include "screen_settings.h"
 #include "screenshot.h"
@@ -30,6 +32,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -63,6 +66,13 @@ struct ScreenState {
     D3D12Readback capture,captureRight; // lab captures (F12020VR_LAB_CAPTURE=1); xr-sim cannot capture D3D12 images
     std::wstring folder;
     bool captureRequested{},pairCapture{};
+    // Research (F12020VR_RESEARCH_CAPTURE_RUN=<2-8>, with lab captures at F12020VR_RESEARCH_CAPTURE_AT's times only):
+    // each capture takes that many consecutive pairs, saved after the last, so no wait for the GPU falls between them
+    // (shimmer, docs/research/foveated-rendering.md). Slots 2i and 2i+1 hold pair i's eyes.
+    std::vector<D3D12Readback> runCaptures;
+    std::vector<uint64_t> runPairs;
+    unsigned captureRun=1,runLeft{};
+    uint64_t runDropped{};
     // Stereo: one headset frame per pair of game frames, left eye first.
     bool stereo{};
     std::optional<XrRuntime::Frame> pair;
@@ -143,7 +153,13 @@ struct ScreenState {
     } timing;
     bool diagnostics{};
     unsigned captures{},waits{},restarts{};
+    // imageWidth/imageHeight: the back buffer's size the session opened with (the virtual screen's and HUD's images).
     UINT imageWidth{},imageHeight{};
+    // FSR 1 for the 3D eyes (F12020VR_FSR=<width>x<height> from the launcher, F12020VR_RESEARCH_FSR_SHARPNESS in stops): the eye
+    // images at that size, filled by the upscale instead of the 1:1 copy. Unset, unavailable or not larger: 1:1.
+    FsrUpscale upscale;
+    UINT fsrWidth{},fsrHeight{};
+    float fsrSharpness{FsrUpscale::DefaultSharpness};
     uint64_t sequence{};
     bool attempted{},stopped{},rendering{};
 };
@@ -171,24 +187,70 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
+    state.upscale.Reset();
     state.mirror.Reset(); state.wallPicture.Reset(); state.wallKept=false;
-    state.capture={}; state.captureRight={}; state.pairCapture=false;
+    state.capture={}; state.captureRight={}; state.pairCapture=false; state.runCaptures.clear(); state.runPairs.clear(); state.runLeft=0;
     state.xr.Shutdown(); state.device.Reset(); state.queue.Reset();
 }
 
-// Opens the XR session with image zero at the back buffer's size and format family.
+int ResearchTaaEyes();
+
+// The launcher's FSR request: F12020VR_FSR=<width>x<height> (the eye images' size, at most the runtime's limit) and
+// F12020VR_RESEARCH_FSR_SHARPNESS (0-2 stops below the sharpest; AMD's 0.2 when unset). Anything else leaves FSR off.
+void ReadUpscale(ScreenState& state) {
+    char text[32]{};
+    const DWORD length=GetEnvironmentVariableA("F12020VR_FSR",text,sizeof(text));
+    if(!length || length>=sizeof(text)) return;
+    unsigned width{},height{}; char end{};
+    if(sscanf_s(text,"%ux%u%c",&width,&height,&end,1)!=2 || width<64 || height<64 || width>16384 || height>16384) {
+        RuntimeLog("XR FSR 1 request ignored: F12020VR_FSR is not <width>x<height>"); return;
+    }
+    state.fsrWidth=width; state.fsrHeight=height;
+    char sharp[16]{};
+    const DWORD sharpLength=GetEnvironmentVariableA("F12020VR_RESEARCH_FSR_SHARPNESS",sharp,sizeof(sharp));
+    float sharpness{};
+    if(sharpLength && sharpLength<sizeof(sharp) && sscanf_s(sharp,"%f%c",&sharpness,&end,1)==1 && sharpness>=0.f && sharpness<=2.f) state.fsrSharpness=sharpness;
+}
+
+// FSR's output for this back buffer: the requested size when 3D and larger in either direction, else none (0x0).
+bool UpscaleWanted(const ScreenState& state,const D3D12_RESOURCE_DESC& back) {
+    return state.stereo && state.fsrWidth && state.fsrWidth>=back.Width && state.fsrHeight>=back.Height &&
+           (state.fsrWidth>back.Width || state.fsrHeight>back.Height);
+}
+
+// The 3D eye images' size: FSR's output when it upscales, else the back buffer's (width x height).
+UINT EyeWidth(const ScreenState& state,UINT width) { return state.upscale.Ready() ? state.upscale.OutputWidth() : width; }
+UINT EyeHeight(const ScreenState& state,UINT height) { return state.upscale.Ready() ? state.upscale.OutputHeight() : height; }
+FsrUpscale* Upscale(ScreenState& state) { return state.upscale.Ready() ? &state.upscale : nullptr; }
+
+// Opens the XR session with image zero at the back buffer's size and format family (the 3D eyes at FSR's output size
+// when it upscales).
 bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
-    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo,state.stereo && state.perfDisplay)) {
+    state.upscale.Reset();
+    if(UpscaleWanted(state,back)) {
+        auto log=logger.load();
+        if(state.upscale.Initialize(state.device.Get(),back.Format,UINT(back.Width),back.Height,state.fsrWidth,state.fsrHeight,state.fsrSharpness)) {
+            if(log) log("XR FSR 1 upscale on: %llux%u to %ux%u sharpness=%.2f",static_cast<unsigned long long>(back.Width),back.Height,
+                        state.fsrWidth,state.fsrHeight,double(state.fsrSharpness));
+        } else if(log) log("XR FSR 1 upscale unavailable (format=%u): the eyes take the game's frames 1:1",unsigned(back.Format));
+    } else if(state.fsrWidth) {
+        if(auto log=logger.load()) log("XR FSR 1 upscale off: %ux%u is not larger than the back buffer %llux%u",state.fsrWidth,state.fsrHeight,
+                                      static_cast<unsigned long long>(back.Width),back.Height);
+    }
+    if(!state.xr.Initialize(state.device.Get(),state.queue.Get(),UINT(back.Width),back.Height,back.Format,state.stereo,state.stereo,state.stereo && state.perfDisplay,
+                            state.upscale.Ready() ? state.upscale.OutputWidth() : 0,state.upscale.Ready() ? state.upscale.OutputHeight() : 0)) {
         Stop(state,"initialization"); return false;
     }
     // The 3D eyes' field of view, cropped as the launcher cropped the game's size (the virtual screen is never cropped).
     if(state.stereo && !state.xr.CropFieldOfView(float(state.fovWidth)/100.f,float(state.fovHeight)/100.f)) { Stop(state,"field-of-view"); return false; }
+    if(state.stereo && ResearchTaaEyes()==3) state.xr.MatchHorizontalFov();
     if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
         hudredirect::SetTarget({}); state.hudRedirected=false;
         if(state.hudTarget.texture) state.retiredHud.push_back(state.hudTarget);
         if(!state.hudTarget.Create(state.device.Get(),UINT(back.Width),back.Height)) RuntimeLog("XR HUD panel unavailable: the HUD stays in the eyes");
     }
     state.imageWidth=UINT(back.Width); state.imageHeight=back.Height; state.capture={}; state.captureRight={}; state.pairCapture=false;
+    state.runCaptures.clear(); state.runPairs.clear(); state.runLeft=0;
     if(auto log=logger.load()) log("XR screen enabled on the game's D3D12 queue: image %ux%u format=%u; the first focused, tracked frame centres the screen",
                                   state.imageWidth,state.imageHeight,unsigned(state.xr.Format()));
     return true;
@@ -215,6 +277,11 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.attempted=true;
     state.settings=screen::Settings::Read(RuntimeLog);
     state.captureRequested=screen::Flag(L"F12020VR_LAB_CAPTURE");
+    {
+        wchar_t value[8]{};
+        const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAPTURE_RUN",value,8);
+        state.captureRun=length && length<8 ? std::clamp(unsigned(_wtoi(value)),1u,8u) : 1u;
+    }
     state.diagnostics=screen::Flag(L"F12020VR_DIAGNOSTICS");
     {
         char text[16]{};
@@ -274,6 +341,7 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         // An invalid crop stops VR: the launcher already rendered the game smaller, so an uncropped view would stretch.
         if(!ReadFovCrop(state.fovWidth,state.fovHeight)) { Stop(state,"field-of-view-setting"); return false; }
         if(auto log=logger.load()) log("XR field of view width=%u%% height=%u%%",state.fovWidth,state.fovHeight);
+        ReadUpscale(state);
     }
     if(auto log=logger.load()) log("XR screen width=%.2f m distance=%.2f m recenter_key=%s tilt=%u lab_capture=%u",state.settings.placement.width,
                                   state.settings.placement.distance,state.settings.recenterKey.Describe().c_str(),unsigned(state.settings.recenterTilt),
@@ -294,6 +362,7 @@ double Milliseconds(const ScreenState& state,const LARGE_INTEGER& from,const LAR
 void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEGER& end) noexcept {
     auto& t=state.timing;
     if(!state.diagnostics || t.lines>=400) return;
+    if(researchthreads::Requested()) researchthreads::MarkPresent();
     if(!t.frequency.QuadPart) { QueryPerformanceFrequency(&t.frequency); t.windowStart=start; t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted(); }
     if(t.lastPresent.QuadPart) {
         const double frame=Milliseconds(state,t.lastPresent,start);
@@ -329,6 +398,7 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
             tracked.noHeap,tracked.noView,tracked.smallView,tracked.smallSize);
         r.count=r.failures=r.recorded=r.replayed=r.scenes=r.patched=r.refused=r.unreadable=r.skipped=r.compute=r.fences=0; r.waitSum=r.waitMax=0;
     }
+    if(log && researchthreads::Requested()) researchthreads::Log(log,window);
     ++t.lines;
     t.windowStart=end; t.frameSum=t.frameMax=t.headsetWait=t.headsetWaitMax=t.ourMs=t.ourMax=0; t.frames=t.waits=0;
     t.pairsAtStart=state.pairs; t.screenAtStart=state.xr.ScreenSubmitted();
@@ -433,24 +503,32 @@ void PatchLeftEye(void*,const D3D12_GPU_VIRTUAL_ADDRESS* scenes,unsigned count,b
     } catch(...) { }
 }
 
-void PublishEye(ScreenState& state,unsigned eye) {
-    const auto& views=state.pair->Views();
-    cockpit::EyeRequest request;
-    request.id=++state.nextId; request.eye=eye;
-    request.pose=EyePose(state,eye); request.fov=views[eye].fov;
-    // Research (F12020VR_RESEARCH_TAA_EYES, lab only; each-eye.md, "TAA in 3D"): what TAA's history mismatch comes
-    // from. mono: both eyes render the left eye's camera (no parallax between frames); symmetric: each eye's field of
-    // view centred on its axis, the wider side mirrored (the projections of both frames agree). The headset shows the
-    // wrong picture for comfort; only the captures count.
-    static const int taaEyes=[] {
+// Research (F12020VR_RESEARCH_TAA_EYES, lab only; each-eye.md, "TAA in 3D"): what TAA's history mismatch comes from.
+// 1 mono: both eyes render the left eye's camera (no parallax between frames); 2 symmetric: each eye's field of view
+// centred on its axis, the wider side mirrored (the projections of both frames agree). For both the headset shows the
+// wrong picture; only the captures count. 3 matched: both eyes render and submit the union of their horizontal
+// extents (XrRuntime::MatchHorizontalFov), so the projections agree and the headset picture stays right
+// (foveated-rendering.md: TAA and DLSS in 3D).
+int ResearchTaaEyes() {
+    static const int mode=[] {
         wchar_t value[16]{};
         const DWORD length=GetEnvironmentVariableW(L"F12020VR_RESEARCH_TAA_EYES",value,16);
         if(length && length<16) {
             if(!wcscmp(value,L"mono")) return 1;
             if(!wcscmp(value,L"symmetric")) return 2;
+            if(!wcscmp(value,L"matched")) return 3;
         }
         return 0;
     }();
+    return mode;
+}
+
+void PublishEye(ScreenState& state,unsigned eye) {
+    const auto& views=state.pair->Views();
+    cockpit::EyeRequest request;
+    request.id=++state.nextId; request.eye=eye;
+    request.pose=EyePose(state,eye); request.fov=views[eye].fov;
+    const int taaEyes=ResearchTaaEyes();
     if(taaEyes==1) { request.pose=EyePose(state,0); request.fov=views[0].fov; }
     else if(taaEyes==2) {
         const float h=std::max(-request.fov.angleLeft,request.fov.angleRight),v=std::max(request.fov.angleUp,-request.fov.angleDown);
@@ -459,7 +537,7 @@ void PublishEye(ScreenState& state,unsigned eye) {
     static bool taaEyesLogged{};
     if(taaEyes && !taaEyesLogged) {
         taaEyesLogged=true;
-        if(auto log=logger.load()) log("XR research TAA eyes=%s",taaEyes==1 ? "mono" : "symmetric");
+        if(auto log=logger.load()) log("XR research TAA eyes=%s",taaEyes==1 ? "mono" : taaEyes==2 ? "symmetric" : "matched");
     }
     if(state.oneFrame && eye==0) {
         auto& shared=Submitted();
@@ -677,8 +755,9 @@ bool ReplayRightEye(ScreenState& state,ID3D12Resource* back,UINT width,UINT heig
     auto image=state.pair->AcquireEye(1);
     auto* resource=image.Resource12();
     auto* readback=state.pairCapture ? &state.captureRight : nullptr;
-    return resource && width==image.Width() && height==image.Height() &&
-           state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),state.mirror ? MirrorCopy::Restore : MirrorCopy::None) && image.Complete();
+    return resource && EyeWidth(state,width)==image.Width() && EyeHeight(state,height)==image.Height() &&
+           state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),state.mirror ? MirrorCopy::Restore : MirrorCopy::None,Upscale(state)) &&
+           image.Complete();
 }
 
 // The video walls show the frame before (last_frame.h): the right eye's frame of the pair before for the left eye, and
@@ -725,15 +804,27 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
         if(rendered && id==state.expectId && eye==state.expectEye) {
             auto image=state.pair->AcquireEye(eye);
             auto* resource=image.Resource12();
-            if(eye==0) state.pairCapture=resource && CaptureDue(state,state.pairs+1) && state.capture.Prepare(state.device.Get(),resource,width,height) &&
-                                         state.captureRight.Prepare(state.device.Get(),resource,width,height);
-            auto* readback=state.pairCapture ? (eye==0 ? &state.capture : &state.captureRight) : nullptr;
+            const UINT eyeWidth=EyeWidth(state,width),eyeHeight=EyeHeight(state,height);
+            const bool run=state.captureRun>1;
+            if(eye==0 && run) {
+                if(!state.runLeft && state.captureRequested && !state.folder.empty() && state.captures<MaxCaptures && TimedCaptureDue()) {
+                    state.runLeft=state.captureRun; state.runPairs.clear(); state.runDropped=state.dropped;
+                    state.runCaptures.resize(2*size_t(state.captureRun));
+                }
+                const size_t slot=2*state.runPairs.size();
+                state.pairCapture=resource && state.runLeft && state.runCaptures[slot].Prepare(state.device.Get(),resource,eyeWidth,eyeHeight) &&
+                                  state.runCaptures[slot+1].Prepare(state.device.Get(),resource,eyeWidth,eyeHeight);
+            } else if(eye==0) {
+                state.pairCapture=resource && CaptureDue(state,state.pairs+1) && state.capture.Prepare(state.device.Get(),resource,eyeWidth,eyeHeight) &&
+                                  state.captureRight.Prepare(state.device.Get(),resource,eyeWidth,eyeHeight);
+            }
+            auto* readback=!state.pairCapture ? nullptr : run ? &state.runCaptures[2*state.runPairs.size()+eye] : eye==0 ? &state.capture : &state.captureRight;
             const auto desc=back->GetDesc();
             if(!state.mirror || state.mirror->GetDesc().Width!=desc.Width || state.mirror->GetDesc().Height!=desc.Height || state.mirror->GetDesc().Format!=desc.Format)
                 state.mirror=CreateMirror(state.device.Get(),desc);
             const auto mirrorCopy=!state.mirror ? MirrorCopy::None : eye==0 ? MirrorCopy::Save : MirrorCopy::Restore;
-            if(!resource || width!=image.Width() || height!=image.Height() ||
-               !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy) || !image.Complete()) {
+            if(!resource || eyeWidth!=image.Width() || eyeHeight!=image.Height() ||
+               !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy,Upscale(state)) || !image.Complete()) {
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
             if(eye==0 && !state.oneFrame) { WallPicture(state,false); PublishEye(state,1); return true; }
@@ -758,7 +849,7 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                 state.hudUsed=true;
                 auto overlay=state.pair->AcquireOverlay();
                 auto* panel=overlay.Resource12();
-                const bool capture=state.pairCapture && panel && state.hudCapture.Prepare(state.device.Get(),panel,width,height);
+                const bool capture=state.pairCapture && state.captureRun<=1 && panel && state.hudCapture.Prepare(state.device.Get(),panel,width,height);
                 if(!panel || overlay.Width()!=width || overlay.Height()!=height ||
                    !state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,panel,width,height,capture ? &state.hudCapture : nullptr) || !overlay.Complete()) {
                     Stop(state,"hud-panel-incomplete"); return true;
@@ -792,7 +883,19 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
             if(log && (state.pairs<=3 || state.pairs%300==0))
                 log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
                     static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
-            if(state.pairCapture) {
+            if(state.pairCapture && state.captureRun>1) {
+                state.pairCapture=false;
+                state.runPairs.push_back(state.pairs);
+                if(--state.runLeft==0) {
+                    ++state.captures;
+                    if(log) log("XR capture run pairs=%llu-%llu dropped_during=%llu",static_cast<unsigned long long>(state.runPairs.front()),
+                                static_cast<unsigned long long>(state.runPairs.back()),static_cast<unsigned long long>(state.dropped-state.runDropped));
+                    for(size_t i=0;i<state.runPairs.size();++i) {
+                        SaveCapture(state,state.runCaptures[2*i],L"left",state.runPairs[i]);
+                        SaveCapture(state,state.runCaptures[2*i+1],L"right",state.runPairs[i]);
+                    }
+                }
+            } else if(state.pairCapture) {
                 ++state.captures; state.pairCapture=false;
                 SaveCapture(state,state.capture,L"left",state.pairs); SaveCapture(state,state.captureRight,L"right",state.pairs);
             }

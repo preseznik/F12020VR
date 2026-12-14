@@ -41,6 +41,14 @@ Public Class HeadsetResolution
         Return cropped
     End Function
 
+    ' Graphics > VR rendering > Upscaling (docs/research/fsr-upscaling.md): the eye images' size that FSR 1 upscales the
+    ' game's frames to, the same field of view at 100 %; Nothing when the scale used is already 100 % or more.
+    Public Function UpscaleSize(scale As Integer, widthPercent As Integer, heightPercent As Integer) As Size?
+        Dim full = EffectiveScale(100)
+        If EffectiveScale(scale) >= full Then Return Nothing
+        Return CroppedSceneSize(full, widthPercent, heightPercent)
+    End Function
+
     Public ReadOnly Property MaximumScale As Integer
         Get
             Return Math.Min(300, Math.Min(((MaximumDimension + 1) * 100 - 1) \ Width, ((MaximumDimension + 1) * 100 - 1) \ Height))

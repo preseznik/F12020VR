@@ -15,6 +15,8 @@ Copy-Item -LiteralPath "$output/publish/F12020VR.exe" -Destination $stage
 Copy-Item -LiteralPath "$root/build/native/bin/dx12/dxgi.dll", "$root/build/native/bin/F12020VR.RuntimeProbe.exe", "$root/build/driving-input/driving_input.dll" -Destination "$stage/payload"
 Copy-Item -LiteralPath "$root/README.md" -Destination $stage
 Copy-Item -LiteralPath "$root/.deps/minhook/LICENSE.txt" -Destination "$stage/licenses/MinHook.txt"
+# AMD FidelityFX Super Resolution 1's shaders are compiled into dxgi.dll (src/fsr_upscale.hlsl).
+Copy-Item -LiteralPath "$root/.deps/FidelityFX-FSR/license.txt" -Destination "$stage/licenses/FidelityFX-FSR.txt"
 Copy-Item -LiteralPath "$root/.deps/OpenXR-SDK/LICENSE" -Destination "$stage/licenses/OpenXR/LICENSE.txt"
 Get-ChildItem -LiteralPath "$root/.deps/OpenXR-SDK/LICENSES" -File | Copy-Item -Destination "$stage/licenses/OpenXR"
 $jsonEncoding = New-Object System.Text.UTF8Encoding($false)

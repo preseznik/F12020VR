@@ -43,6 +43,19 @@ struct D3D12HudTarget {
 // A texture for MirrorCopy with the back buffer's size and format, resting in D3D12_RESOURCE_STATE_COMMON.
 Microsoft::WRL::ComPtr<ID3D12Resource> CreateMirror(ID3D12Device* device,const D3D12_RESOURCE_DESC& back);
 
+// A filter between the back buffer and an eye image in place of the 1:1 copy (FsrUpscale, fsr_upscale.h): it takes the
+// back buffer's top-left input rectangle and fills the image's top-left output rectangle.
+class D3D12ImageFilter {
+public:
+    virtual ~D3D12ImageFilter()=default;
+    virtual UINT InputWidth() const noexcept=0;
+    virtual UINT InputHeight() const noexcept=0;
+    virtual UINT OutputWidth() const noexcept=0;
+    virtual UINT OutputHeight() const noexcept=0;
+    // back in COPY_SOURCE, image in COPY_DEST; both stay in those states.
+    virtual void Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,ID3D12Resource* image)=0;
+};
+
 // A small ring of command allocators, each reused only after the fence shows the GPU finished with it.
 class D3D12QueueCopy {
 public:
@@ -59,8 +72,10 @@ public:
     // The back buffer (PRESENT, as a game leaves it for Present) into the image's top-left corner (RENDER_TARGET, the
     // state XR_KHR_D3D12_enable hands images over in); both go back to those states. A readback also copies the image.
     // mirror (COMMON) is saved from or restored into the back buffer in the same command list, after the image copy.
+    // A filter (its input width x height) fills the image's output rectangle instead of the copy; the readback then
+    // takes the output's size.
     bool Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr,
-              ID3D12Resource* mirror=nullptr,MirrorCopy mirrorCopy=MirrorCopy::None);
+              ID3D12Resource* mirror=nullptr,MirrorCopy mirrorCopy=MirrorCopy::None,D3D12ImageFilter* filter=nullptr);
     // The HUD target (RENDER_TARGET, drawn by hudredirect) into the overlay image (RENDER_TARGET) when one is given,
     // then cleared to transparent black for the next frame; both stay in RENDER_TARGET.
     bool Hud(ID3D12Resource* hud,D3D12_CPU_DESCRIPTOR_HANDLE hudView,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback=nullptr);

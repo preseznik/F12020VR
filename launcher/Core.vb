@@ -196,6 +196,10 @@ Public Class LauncherSettings
     Public Property VrRenderScale As Integer = 100
     ' The render scales the launcher offers; the headset's own maximum still applies (HeadsetResolution.EffectiveScale).
     Public Shared ReadOnly VrRenderScales As Integer() = {50, 60, 70, 80, 90, 100, 120, 150}
+    ' Graphics > VR rendering > Upscaling (docs/research/fsr-upscaling.md): below 100 %, AMD FidelityFX Super Resolution 1
+    ' upscales and sharpens each eye's frame to the 100 % size before the headset gets it, instead of the runtime's
+    ' plain stretch.
+    Public Property VrUpscale As Boolean
     ' Head-tracked 3D for the main view (races, replays); menus and loading screens use the flat virtual screen. The
     ' game then renders at the headset's per-eye size times the render scale instead of the window size below.
     Public Property VrStereo As Boolean = True

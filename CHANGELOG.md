@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Upscaling with AMD FSR 1** (**Graphics → VR rendering → Upscaling**, off by default): below a 3D render scale of
+  100 %, each eye's picture is enlarged to the headset's full resolution and sharpened, instead of the headset's plain
+  stretch. At 70 % edges look as sharp as at 100 %; it takes about 0.1 ms per eye on an RTX 4080 SUPER.
+
 ## 0.0.2 (Experimental)
 
 - **Depth in 3D is right while the car moves.** Both eyes of each picture now show the same moment of the game.

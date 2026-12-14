@@ -101,9 +101,11 @@ bool D3D12QueueCopy::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue) 
 }
 
 bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,UINT height,D3D12Readback* readback,
-                          ID3D12Resource* mirror,MirrorCopy mirrorCopy) {
+                          ID3D12Resource* mirror,MirrorCopy mirrorCopy,D3D12ImageFilter* filter) {
     if(!queue_ || !back || !image || !width || !height || (mirrorCopy!=MirrorCopy::None && !mirror)) return false;
-    if(readback && (!readback->buffer || readback->width!=width || readback->height!=height)) return false;
+    if(filter && (filter->InputWidth()!=width || filter->InputHeight()!=height)) return false;
+    const UINT imageWidth=filter ? filter->OutputWidth() : width,imageHeight=filter ? filter->OutputHeight() : height;
+    if(readback && (!readback->buffer || readback->width!=imageWidth || readback->height!=imageHeight)) return false;
     slot_=(slot_+1)%Slots;
     if(!Wait(pending_[slot_])) return false;
     auto* allocator=allocators_[slot_].Get();
@@ -112,8 +114,9 @@ bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,
                                            Transition(image,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST)};
     list_->ResourceBarrier(2,before);
     const auto target=Subresource(image),source=Subresource(back);
-    const D3D12_BOX box{0,0,0,width,height,1};
-    list_->CopyTextureRegion(&target,0,0,0,&source,&box);
+    const D3D12_BOX box{0,0,0,width,height,1},imageBox{0,0,0,imageWidth,imageHeight,1};
+    if(filter) filter->Record(list_.Get(),back,image);
+    else list_->CopyTextureRegion(&target,0,0,0,&source,&box);
     auto imageState=D3D12_RESOURCE_STATE_COPY_DEST;
     if(readback) {
         const auto toSource=Transition(image,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -122,7 +125,7 @@ bool D3D12QueueCopy::Copy(ID3D12Resource* back,ID3D12Resource* image,UINT width,
         D3D12_TEXTURE_COPY_LOCATION destination{};
         destination.pResource=readback->buffer.Get(); destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         destination.PlacedFootprint=readback->footprint;
-        list_->CopyTextureRegion(&destination,0,0,0,&target,&box);
+        list_->CopyTextureRegion(&destination,0,0,0,&target,&imageBox);
     }
     if(mirrorCopy==MirrorCopy::Save) {
         const auto toCopy=Transition(mirror,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);

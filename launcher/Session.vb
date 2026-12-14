@@ -151,6 +151,8 @@ Public Class VrSessionOptions
     ' Lab runs: Graphics > Performance switched on for this session only.
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
+    ' Lab runs: once per pair switched off for this session only (--no-shared-once-per-pair).
+    Public Property NoSharedOncePerPair As Boolean
     ' Lab runs: the 3D render scale for this session only (50-150 %).
     Public Property RenderScale As Integer
     ' Lab runs: the 3D field of view for this session only (percent, 0 = the saved one), and helmet view.
@@ -162,6 +164,8 @@ Public Class VrSessionOptions
     Public Property FlatViews As String
     ' Lab runs: Steady camera in VR on or off for this session only (Nothing = the saved choice).
     Public Property SteadyCamera As Boolean?
+    ' Lab runs: Graphics > VR rendering > Upscaling (FSR 1) on or off for this session only (Nothing = the saved choice).
+    Public Property Upscale As Boolean?
     ' Lab runs: Settings > Diagnostics > FPS + GPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
     Public Property PerformanceDisplay As String = ""
     ' Lab runs: Graphics > VR screen for this session only, distance in cm and size in % (0 = the saved choices).
@@ -182,6 +186,9 @@ Public Class VrSessionOptions
     Public Property BenchmarkHardwareSettings As Boolean = True
     ' Lab runs: Launcher > Session's launch mode for this session only ("normal", "practice", "race"; "" = the saved one).
     Public Property LaunchMode As String = ""
+    ' Lab runs: the direct start's track and weather for this session only ("" = the saved ones).
+    Public Property DirectTrack As String = ""
+    Public Property DirectWeather As String = ""
     ' Lab runs: Launcher > Difficulty and assists for this session only (DirectAssists.Apply; "" = the saved ones).
     Public Property Assists As String = ""
     Public Property BenchmarkDriver As String = "sebastian_vettel"
@@ -310,6 +317,8 @@ Public Class VrSession
             ' What the in-game menu saved last time (the launcher window takes it in too when it sees a session end).
             If settings.ImportMenuFiles(context) Then settings.Save(context)
             If options.LaunchMode <> "" Then settings.LaunchMode = options.LaunchMode
+            If options.DirectTrack <> "" Then settings.DirectTrack = options.DirectTrack
+            If options.DirectWeather <> "" Then settings.DirectWeather = options.DirectWeather
             If options.Assists <> "" Then DirectAssists.Apply(settings, options.Assists)
             If options.LabDx12 Then
                 RunStockDx12(files, settings)
@@ -325,6 +334,7 @@ Public Class VrSession
             If options.HelmetView Then settings.VrHelmetView = True
             If options.FieldOfView > 0 Then settings.VrFieldOfView = options.FieldOfView
             If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
+            If options.Upscale.HasValue Then settings.VrUpscale = options.Upscale.Value
             If options.PerformanceDisplay <> "" Then settings.PerformanceDisplay = options.PerformanceDisplay
             If options.ScreenDistanceCm > 0 Then settings.VrScreenDistanceCm = options.ScreenDistanceCm : settings.VrScreenSize = options.ScreenSize
             If options.CockpitWheel <> "" Then settings.CockpitWheel = options.CockpitWheel
@@ -336,6 +346,7 @@ Public Class VrSession
             If options.QualityPreset <> "" AndAlso options.QualityPreset <> "game" Then settings.VrGraphicsQuality = New Dictionary(Of String, String)(GraphicsCatalog.Current.PresetById(options.QualityPreset).Values)
             If options.LighterReflections Then settings.LighterReflections = True
             If options.SharedOncePerPair Then settings.SharedOncePerPair = True
+            If options.NoSharedOncePerPair Then settings.SharedOncePerPair = False
             settings.Validate()
             ' The game inherits this process's image-load rule: refuse before the headset check and any file change if it
             ' would skip F12020VR's proxy (RendererLoad).
@@ -358,6 +369,19 @@ Public Class VrSession
             Dim quality = GraphicsCatalog.Current.Effective(GraphicsCatalog.Current.ReadGame(context), settings.VrGraphicsQuality)
             Dim scene = If(stereo, headset.CroppedSceneSize(headset.EffectiveScale(settings.VrRenderScale), settings.VrFovWidth(), settings.VrFovHeight()),
                            New System.Drawing.Size(settings.VrWindowWidth, settings.VrWindowHeight))
+            ' Lab only (F12020VR_RESEARCH_SCENE_WIDTH, percent; docs/research/foveated-rendering.md): a wider 3D scene for
+            ' F12020VR_RESEARCH_TAA_EYES=matched, whose eyes see the union of both horizontal extents, so each eye keeps
+            ' its pixel density across.
+            ' Graphics > VR rendering > Upscaling: FSR 1 fills eye images of the 100 % size from the smaller scene.
+            Dim upscale = If(stereo AndAlso settings.VrUpscale, headset.UpscaleSize(settings.VrRenderScale, settings.VrFovWidth(), settings.VrFovHeight()), Nothing)
+            Dim sceneWidth As String = Nothing
+            If stereo AndAlso options.ResearchEnvironment.TryGetValue("F12020VR_RESEARCH_SCENE_WIDTH", sceneWidth) Then
+                Dim percent As Integer
+                If Not Integer.TryParse(sceneWidth, percent) OrElse percent < 100 OrElse percent > 150 Then Throw New IOException("F12020VR_RESEARCH_SCENE_WIDTH takes 100 to 150 (percent).")
+                scene = New System.Drawing.Size(scene.Width * percent \ 100, scene.Height)
+                HeadsetResolution.ValidateSceneSize(scene.Width, scene.Height)
+                If upscale.HasValue Then upscale = New System.Drawing.Size(Math.Min(HeadsetResolution.MaximumDimension, upscale.Value.Width * percent \ 100), upscale.Value.Height)
+            End If
             Dim logFolder = CreateLogFolder()
             status.LogFolder = logFolder
             Dim payload = If(options.Research, Package.ResearchProxyPayload, Package.ProxyPayload)
@@ -370,7 +394,7 @@ Public Class VrSession
                 "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "cockpit_wheel=" & settings.CockpitWheel & If(settings.CockpitWheel = "follow", " " & settings.WheelRotation, ""), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
-                "render_scale=" & settings.VrRenderScale, "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
+                "render_scale=" & settings.VrRenderScale, "fsr=" & If(upscale.HasValue, upscale.Value.Width & "x" & upscale.Value.Height, ""), "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "performance_display=" & If(stereo, settings.PerformanceDisplay, "off"), "vr_screen=" & settings.ScreenEnvironment(),
                 "graphics=" & String.Join(" ", options.GraphicsChanges.Select(Function(c) c.Element & "|" & c.Attribute & "|" & c.Applied)),
                 "benchmark=" & options.BenchmarkText()})
@@ -441,6 +465,11 @@ Public Class VrSession
                 start.Environment("F12020VR_HEADSET_WIDTH") = headset.Width.ToString(Globalization.CultureInfo.InvariantCulture)
                 start.Environment("F12020VR_HEADSET_HEIGHT") = headset.Height.ToString(Globalization.CultureInfo.InvariantCulture)
                 start.Environment("F12020VR_VR_RENDER_SCALE") = headset.EffectiveScale(settings.VrRenderScale).ToString(Globalization.CultureInfo.InvariantCulture)
+            End If
+            If upscale.HasValue Then
+                start.Environment("F12020VR_FSR") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", upscale.Value.Width, upscale.Value.Height)
+            Else
+                start.Environment.Remove("F12020VR_FSR")
             End If
             ' The 3D field of view (DIRT3VR's contract): only a share under 100 % is passed, and only for 3D.
             For Each item In {("F12020VR_VR_FOV_WIDTH", settings.VrFovWidth()), ("F12020VR_VR_FOV_HEIGHT", settings.VrFovHeight())}

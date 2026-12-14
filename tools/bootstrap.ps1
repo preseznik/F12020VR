@@ -4,7 +4,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dependencies = @(
     @{ Name='minhook'; Url='https://github.com/TsudaKageyu/minhook.git'; Tag='v1.3.4'; Commit='c3fcafdc10146beb5919319d0683e44e3c30d537' },
-    @{ Name='OpenXR-SDK'; Url='https://github.com/KhronosGroup/OpenXR-SDK.git'; Tag='release-1.1.53'; Commit='75c53b6e853dc12c7b3c771edc9c9c841b15faaa' }
+    @{ Name='OpenXR-SDK'; Url='https://github.com/KhronosGroup/OpenXR-SDK.git'; Tag='release-1.1.53'; Commit='75c53b6e853dc12c7b3c771edc9c9c841b15faaa' },
+    # AMD FidelityFX Super Resolution 1 (MIT): only its two shader headers and the licence; not the sample.
+    @{ Name='FidelityFX-FSR'; Url='https://github.com/GPUOpen-Effects/FidelityFX-FSR.git'; Tag='v1.0.2'; Commit='a21ffb8f6c13233ba336352bdff293894c706575';
+       Paths=@('ffx-fsr/ffx_a.h', 'ffx-fsr/ffx_fsr1.h', 'license.txt') }
 )
 New-Item -ItemType Directory -Force -Path "$root/.deps", "$root/build/bootstrap" | Out-Null
 foreach ($dependency in $dependencies) {
@@ -27,7 +30,8 @@ foreach ($dependency in $dependencies) {
         if ($LASTEXITCODE -or $dirty) { throw "Dependency has tracked changes: $source" }
         # Export only pinned tracked sources; never copy a junction or mutable build tree.
         $archive = Join-Path "$root/build/bootstrap" ($dependency.Name + '.tar')
-        & git -c "safe.directory=$safe" -C $source archive --format=tar "--output=$archive" $dependency.Commit
+        $paths = if ($dependency.Paths) { @($dependency.Paths) } else { @() }
+        & git -c "safe.directory=$safe" -C $source archive --format=tar "--output=$archive" $dependency.Commit @paths
         if ($LASTEXITCODE) { throw "Dependency export failed: $source" }
         New-Item -ItemType Directory -Path $destination | Out-Null
         & tar -xf $archive -C $destination

@@ -99,8 +99,10 @@ public:
     // overlay: image two (the HUD panel), also at the screen size.
     // seatPanel: image three, the seat and HUD menu's panel (SeatPanelWidth x SeatPanelHeight, premultiplied).
     // perfPanel: image four, the FPS / GPU strip (PerfPanelWidth x PerfPanelHeight, opaque).
+    // eyeWidth/eyeHeight: the eye images (zero and one) larger than the screen size, for an upscale into them
+    // (fsr_upscale.h); 0 keeps the screen size. The virtual screen still shows the screen size's rectangle of image zero.
     bool Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay=false,bool seatPanel=false,
-                    bool perfPanel=false) noexcept;
+                    bool perfPanel=false,uint32_t eyeWidth=0,uint32_t eyeHeight=0) noexcept;
     bool D3D12() const noexcept { return d3d12_; }
     bool PollEvents() noexcept;
     Frame BeginFrame(uint64_t monotonicGameSequence) noexcept { return Frame(*this,monotonicGameSequence,FrameMode::Stereo); }
@@ -109,6 +111,10 @@ public:
     // Narrows each stereo eye's field of view to width (0.7-1) / height (0.5-1) of the runtime's, in tangent
     // space: the game renders and the runtime shows the same narrower view (#16a86c75, #47d16d40).
     bool CropFieldOfView(float width,float height) noexcept;
+    // Research (F12020VR_RESEARCH_TAA_EYES=matched, docs/research/foveated-rendering.md): from the next stereo frame both
+    // eyes' views get the union of their horizontal extents, for the game's projection and the submitted layer alike, so
+    // the eyes' projections differ only by their pose. Until Shutdown.
+    void MatchHorizontalFov() noexcept;
     // includeTilt also resets pitch and roll (the player's choice); automatic centering never does.
     void RequestRecenter(bool includeTilt=false) noexcept { recenterPending_=true; recenterTilt_=includeTilt; }
     // Centering waits for a focused pose the runtime reports as tracked. Some runtimes never set the
@@ -168,7 +174,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device> device12_;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue12_;
     bool d3d12_{};
-    uint32_t screenWidth_{},screenHeight_{},screenImageWidth_{},screenImageHeight_{};
+    uint32_t screenWidth_{},screenHeight_{},screenImageWidth_{},screenImageHeight_{},eyeWidth_{},eyeHeight_{};
     DXGI_FORMAT screenFormat_=DXGI_FORMAT_UNKNOWN;
     float overlayRight_{},overlayUp_{};
     std::array<Swapchain,5> eyes_; // [2]: optional shared UI panel; [3]: seat menu panel; [4]: FPS / GPU strip.
@@ -177,6 +183,7 @@ private:
     XrExtent2Df seatSize_{};
     std::array<XrView,2> views_{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
     float fovWidth_=1.f,fovHeight_=1.f;
+    bool matchHorizontal_{},matchReported_{};
     XrPosef reference_{{0,0,0,1},{0,0,0}};
     XrTime displayTime_{};
     XrDuration displayPeriod_{};

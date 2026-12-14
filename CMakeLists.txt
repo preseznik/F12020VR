@@ -52,14 +52,30 @@ target_sources(d3d11_research PRIVATE src/research_patch.cpp src/research_observ
 target_compile_definitions(d3d11_research PRIVATE F12020VR_RESEARCH_PATCHES)
 set_target_properties(d3d11_research PROPERTIES OUTPUT_NAME d3d11 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/research" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/research")
 
+# AMD FidelityFX Super Resolution 1 (fsr_upscale.*): src/fsr_upscale.hlsl compiled twice by the Windows SDK's fxc
+# (on PATH in the MSVC environment) into byte arrays, EASU and RCAS.
+find_program(FXC_EXECUTABLE fxc REQUIRED)
+set(FSR_INCLUDE "${CMAKE_SOURCE_DIR}/.deps/FidelityFX-FSR/ffx-fsr")
+set(FSR_SHADERS "${CMAKE_BINARY_DIR}/fsr")
+file(MAKE_DIRECTORY "${FSR_SHADERS}")
+foreach(pass EASU RCAS)
+  string(TOLOWER ${pass} name)
+  add_custom_command(OUTPUT "${FSR_SHADERS}/fsr_${name}_cs.h"
+    COMMAND "${FXC_EXECUTABLE}" /nologo /T cs_5_1 /E main /O3 /Qstrip_debug /D FSR_${pass}=1 /I "${FSR_INCLUDE}"
+      /Vn g_fsr${pass} /Fh "${FSR_SHADERS}/fsr_${name}_cs.h" "${CMAKE_SOURCE_DIR}/src/fsr_upscale.hlsl"
+    DEPENDS "${CMAKE_SOURCE_DIR}/src/fsr_upscale.hlsl" "${FSR_INCLUDE}/ffx_a.h" "${FSR_INCLUDE}/ffx_fsr1.h" VERBATIM)
+endforeach()
+add_custom_target(fsr_shaders DEPENDS "${FSR_SHADERS}/fsr_easu_cs.h" "${FSR_SHADERS}/fsr_rcas_cs.h")
+
 # The DX12 proxy: dxgi.dll beside F1_2020_dx12.exe. Built into bin/dx12 so that the test programs in bin keep
 # loading the system dxgi.dll.
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
   src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   src/video_playback.cpp src/dx12_draw_recorder.cpp src/dx12_frame_map.cpp src/hud_redirect.cpp src/scene_constants.cpp
-  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp
+  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/research_threads.cpp src/fsr_upscale.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
-target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi")
+target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi" "${FSR_SHADERS}" "${FSR_INCLUDE}")
+add_dependencies(f12020vr_dxgi fsr_shaders)
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
 target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 # GDI+ draws only the seat and HUD menu's panel; it loads when the panel is first drawn.
@@ -123,6 +139,10 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_test(NAME performance_summary COMMAND performance_summary_test "${CMAKE_BINARY_DIR}/performance-summary-test")
   add_unit_test(d3d12_copy_test d3d12_queue_copy src/d3d12_copy.cpp)
   target_link_libraries(d3d12_copy_test PRIVATE d3d12.lib dxgi.lib dxguid.lib)
+  add_unit_test(fsr_upscale_test fsr_upscale src/fsr_upscale.cpp src/d3d12_copy.cpp)
+  target_include_directories(fsr_upscale_test PRIVATE "${FSR_SHADERS}" "${FSR_INCLUDE}")
+  add_dependencies(fsr_upscale_test fsr_shaders)
+  target_link_libraries(fsr_upscale_test PRIVATE d3d12.lib dxgi.lib dxguid.lib)
   add_unit_test(rumble_test controller_rumble)
   add_unit_test(xr_runtime_test xr_frame_ownership src/xr_runtime.cpp)
   target_compile_definitions(xr_runtime_test PRIVATE XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)

@@ -71,7 +71,7 @@ XrRuntime::~XrRuntime() { Shutdown(); }
 bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWidth,uint32_t expectedHeight,bool overlay,bool seatPanel,bool perfPanel) noexcept {
     if((expectedWidth || expectedHeight) && (scale!=1.f || !ValidHeadsetSize(expectedWidth,expectedHeight))) return false;
     if(instance_ || !device || !std::isfinite(scale) || scale<.25f || scale>1.f) return false;
-    ownerThread_=GetCurrentThreadId(); failed_=exiting_=false; d3d12_=false; screenWidth_=screenHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
+    ownerThread_=GetCurrentThreadId(); failed_=exiting_=false; d3d12_=false; screenWidth_=screenHeight_=eyeWidth_=eyeHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
     overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=perfPanel;
     try {
         if(InitializeResources(device,scale,expectedWidth,expectedHeight)) return true;
@@ -79,10 +79,13 @@ bool XrRuntime::Initialize(ID3D11Device* device,float scale,uint32_t expectedWid
       catch(...) { Report("XR initialization exception"); }
     Shutdown(); failed_=true; return false;
 }
-bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay,bool seatPanel,bool perfPanel) noexcept {
+bool XrRuntime::Initialize(ID3D12Device* device,ID3D12CommandQueue* queue,uint32_t screenWidth,uint32_t screenHeight,DXGI_FORMAT screenFormat,bool overlay,bool seatPanel,bool perfPanel,
+                           uint32_t eyeWidth,uint32_t eyeHeight) noexcept {
     if(instance_ || !device || !queue || screenWidth>MaxDimension || screenHeight>MaxDimension || (screenWidth==0)!=(screenHeight==0)) return false;
+    if((eyeWidth==0)!=(eyeHeight==0) || (eyeWidth && (!screenWidth || eyeWidth<screenWidth || eyeHeight<screenHeight || eyeWidth>MaxDimension || eyeHeight>MaxDimension))) return false;
     ownerThread_=GetCurrentThreadId(); failed_=exiting_=false;
     d3d12_=true; device12_=device; queue12_=queue; screenWidth_=screenWidth; screenHeight_=screenHeight; screenFormat_=screenFormat;
+    eyeWidth_=eyeWidth; eyeHeight_=eyeHeight;
     overlayEnabled_=overlay; seatPanelEnabled_=seatPanel; perfPanelEnabled_=perfPanel;
     try {
         if(InitializeResources(nullptr,1.f,0,0)) return true;
@@ -216,8 +219,10 @@ bool XrRuntime::InitializeResources(ID3D11Device* device,float scale,uint32_t ex
         }
         // D3D12 copies the game's frames 1:1 (no scaling): the back buffer into image zero for the virtual screen and
         // into each eye's image for stereo (the eye's field of view maps the whole image whatever its aspect), and the
-        // HUD target into image two.
+        // HUD target into image two. An upscale fills the larger eye images instead (the screen uses image zero's
+        // top-left rectangle).
         if(screenWidth_) { eye.width=screenWidth_; eye.height=screenHeight_; }
+        if(eyeWidth_ && i<2) { eye.width=eyeWidth_; eye.height=eyeHeight_; }
         if(!CreateSwapchain(device,i,textureBytes,expectedWidth || i==2)) return false;
     }
     if(seatPanelEnabled_) {
@@ -334,6 +339,14 @@ bool XrRuntime::StartFrame(uint64_t sequence,FrameMode mode) noexcept {
         }
         if(frameMode_==FrameMode::Stereo && (fovWidth_<1.f || fovHeight_<1.f))
             for(auto& view:views_) view.fov=math::CropFov(view.fov,fovWidth_,fovHeight_);
+        if(frameMode_==FrameMode::Stereo && matchHorizontal_) {
+            const float left=std::min(views_[0].fov.angleLeft,views_[1].fov.angleLeft),right=std::max(views_[0].fov.angleRight,views_[1].fov.angleRight);
+            for(auto& view:views_) { view.fov.angleLeft=left; view.fov.angleRight=right; }
+            if(!matchReported_) {
+                matchReported_=true;
+                Report("XR research matched horizontal field of view left=%.5f right=%.5f up=%.5f down=%.5f",left,right,views_[0].fov.angleUp,views_[0].fov.angleDown);
+            }
+        }
         // A pose the runtime reports as tracked centres at once; a valid but untracked one only after
         // UntrackedGrace in focus without tracking, for runtimes that never report it (#e7d536b4).
         const bool fullyTracked=(tracking.viewStateFlags&tracked)==tracked;
@@ -491,6 +504,7 @@ bool XrRuntime::CropFieldOfView(float width,float height) noexcept {
     if(width<1.f || height<1.f) Report("XR field of view cropped to %.0f%% wide, %.0f%% high",width*100.f,height*100.f);
     return true;
 }
+void XrRuntime::MatchHorizontalFov() noexcept { matchHorizontal_=true; }
 void XrRuntime::Shutdown() noexcept {
     if(ownerThread_ && GetCurrentThreadId()!=ownerThread_) { Report("XR Shutdown requires the owning render thread"); return; }
     if(frameOpen_) EndFrame(generation_,false);
@@ -503,12 +517,12 @@ void XrRuntime::Shutdown() noexcept {
     if(session_) xrDestroySession(session_);
     if(instance_) xrDestroyInstance(instance_);
     device_.Reset(); device12_.Reset(); queue12_.Reset(); d3d12_=false;
-    screenWidth_=screenHeight_=screenImageWidth_=screenImageHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
+    screenWidth_=screenHeight_=screenImageWidth_=screenImageHeight_=eyeWidth_=eyeHeight_=0; screenFormat_=DXGI_FORMAT_UNKNOWN;
     space_={}; session_={}; instance_={}; system_={}; format_=DXGI_FORMAT_UNKNOWN; displayPeriod_=0;
     running_=visible_=focused_=frameOpen_=frameRenderable_=canRecenter_=centered_=false;
     recenterPending_=true; recenterTilt_=false; haveGameSequence_=false; spaceChangeTime_=0;
     untracked_=false; untrackedSince_=0; lastWait_=~0ull; waitReports_=0;
-    orientationModes_=0;
+    orientationModes_=0; matchHorizontal_=matchReported_=false;
     referenceRevision_=0;
     overlayEnabled_=seatPanelEnabled_=seatShown_=perfPanelEnabled_=perfShown_=perfFollow_=false;
     reference_={{0,0,0,1},{0,0,0}}; ++generation_;

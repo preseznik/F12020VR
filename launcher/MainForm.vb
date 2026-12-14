@@ -38,6 +38,7 @@ Partial Public Class MainForm
     Private ReadOnly qualityUndo As New Button With {.Name = "UndoQualityPreset", .Text = "Undo preset", .AutoSize = True, .Enabled = False}
     Private ReadOnly antiAliasingChoice As New ComboBox With {.Name = "VrAntiAliasing", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private qualityBefore As Dictionary(Of String, String)
+    Private ReadOnly upscale As New CheckBox With {.Name = "VrUpscale", .Text = "Upscale with AMD FidelityFX Super Resolution 1 below 100 %", .AutoSize = True}
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
@@ -345,6 +346,9 @@ Partial Public Class MainForm
         LauncherLayout.StyleChoice(scaleChoice, Me)
         LauncherLayout.Field(section, "3D render scale", scaleChoice)
         section.Controls.Add(Info("VrRenderScaleNote", "In 3D, F1 2020 renders at the headset's per-eye resolution times this scale (Settings > Headset check shows it). Lower it for a higher frame rate."))
+        upscale.Checked = settings.VrUpscale
+        LauncherLayout.Field(section, "Upscaling", upscale)
+        section.Controls.Add(Info("VrUpscaleNote", "Below 100 %, FSR 1 enlarges each eye's picture to the headset's full resolution and sharpens it, instead of the headset's plain stretch: edges and small text stay crisper. It works within each frame, so it suits 3D. It takes about 0.1 ms per eye on an RTX 4080 SUPER, longer on slower GPUs."))
         fieldOfView = New ValueSlider("VrFieldOfView", LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100,
                                       Math.Clamp(settings.VrFieldOfView, LauncherSettings.MinimumFieldOfView(settings.VrHelmetView), 100), " %")
         LauncherLayout.Field(section, "3D field of view", fieldOfView)
@@ -788,6 +792,7 @@ Partial Public Class MainForm
         stereo.Checked = value.VrStereo : vr3dCarViews.Checked = value.Vr3dCarViews : vr3dCinematic.Checked = value.Vr3dCinematic
         steadyCamera.Checked = value.VrSteadyCamera : skipVideos.Checked = value.SkipIntroVideos
         lighterReflections.Checked = value.LighterReflections : sharedOncePerPair.Checked = value.SharedOncePerPair
+        upscale.Checked = value.VrUpscale
         antiAliasingChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrAntiAliasingModes, value.VrAntiAliasing))
         Dim scaleIndex = Array.IndexOf(LauncherSettings.VrRenderScales, value.VrRenderScale)
         scaleChoice.SelectedIndex = If(scaleIndex >= 0, scaleIndex, Array.IndexOf(LauncherSettings.VrRenderScales, 100))
@@ -849,6 +854,7 @@ Partial Public Class MainForm
         settings.HudUp = hudUp.Value : settings.HudRight = hudRight.Value
         settings.SeatUpMm = seatUp.Value * 5 : settings.SeatForwardMm = seatForward.Value * 5 : settings.SeatRightMm = seatRight.Value * 5
         If scaleChoice.SelectedIndex >= 0 Then settings.VrRenderScale = LauncherSettings.VrRenderScales(scaleChoice.SelectedIndex)
+        settings.VrUpscale = upscale.Checked
         settings.VrHelmetView = helmetView.Checked : settings.VrFieldOfView = fieldOfView.Value
         settings.VrGraphicsQuality = vrQuality.Values
         settings.DiagnosticLogging = diagnostics.Checked
