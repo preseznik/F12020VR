@@ -7,9 +7,12 @@ Imports System.Windows.Forms
 ' driver or G HUB update, another USB port, a reinstall) still drives, but the launcher's instance GUID is stale: the
 ' Driving controls window shows its bindings as not connected, and the recenter and Toggle VR buttons and the seat
 ' menu's wheel buttons (wheel.txt), which the session finds by instance GUID, stop working. A bound device that is not
-' connected moves to the one connected, otherwise unbound device of the same product. Anything else is named before the
-' game starts without it: an unplugged wheel, two of the same product, or a wheel switched to another compatibility
-' mode (another product to F1 2020, so its bindings would do nothing). Keyboard and Xbox bindings are left alone.
+' connected moves to the one connected, otherwise unbound device of the same product. A wheel that is two controllers
+' of one product (a Fanatec CSL DD, ProJict d59bbe77) comes back as two: the one whose bound pedals rest where they
+' were bound takes the bindings, and the session hides the other from F1 2020 (src/wheel_rule.h), whose idle axes
+' would hold the pedals half pressed. Anything else is named before the game starts without it: an unplugged wheel, two
+' of the same product that can't be told apart, or a wheel switched to another compatibility mode (another product to
+' F1 2020, so its bindings would do nothing). Keyboard and Xbox bindings are left alone.
 Public NotInheritable Class ControllerCheck
     Private Sub New()
     End Sub
@@ -39,8 +42,11 @@ Public NotInheritable Class ControllerCheck
     End Function
 
     ' bound: the DirectInput devices with bindings; otherIds: instance GUIDs used elsewhere (the seat menu's wheel.txt),
-    ' never taken over by another device.
-    Public Shared Function Resolve(bound As IEnumerable(Of Device), connected As IReadOnlyList(Of Device), Optional otherIds As IEnumerable(Of String) = Nothing) As Result
+    ' never taken over by another device. pedals: the driving bindings, and readRests the connected devices' axes by
+    ' instance GUID: asked only when one lost device has more than one free candidate, to tell them apart.
+    Public Shared Function Resolve(bound As IEnumerable(Of Device), connected As IReadOnlyList(Of Device), Optional otherIds As IEnumerable(Of String) = Nothing,
+                                   Optional pedals As IEnumerable(Of DrivingBinding) = Nothing,
+                                   Optional readRests As Func(Of IReadOnlyList(Of Device), IReadOnlyDictionary(Of String, DrivingInput.Sample)) = Nothing) As Result
         Dim result As New Result
         Dim devices = bound.Where(AddressOf Direct).ToList()
         Dim stored As New HashSet(Of String)(devices.Select(Function(d) d.Id), StringComparer.OrdinalIgnoreCase)
@@ -49,14 +55,79 @@ Public NotInheritable Class ControllerCheck
         For Each product In devices.Where(Function(d) Not present(d)).GroupBy(Function(d) d.Product, StringComparer.OrdinalIgnoreCase)
             Dim lost = product.Select(Function(d) d.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             Dim free = connected.Where(Function(c) String.Equals(c.Product, product.Key, StringComparison.OrdinalIgnoreCase) AndAlso Not stored.Contains(c.Id)).ToList()
+            Dim resting As Device? = Nothing
+            If lost.Count = 1 AndAlso free.Count > 1 Then resting = PedalsAtRest(lost(0), free, pedals, readRests)
             If lost.Count = 1 AndAlso free.Count = 1 Then
                 result.Moves(lost(0)) = free(0)
+            ElseIf resting.HasValue Then
+                result.Moves(lost(0)) = resting.Value
             Else
                 result.Missing.AddRange(product.GroupBy(Function(d) d.Id, StringComparer.OrdinalIgnoreCase).Select(Function(g) If(String.IsNullOrWhiteSpace(g.First().Name), g.Key, g.First().Name)))
             End If
         Next
         Return result
     End Function
+
+    ' Of several free controllers of a lost device's product, the one whose pedals rest as bound: every one-way axis
+    ' bound on the lost device (a pedal) is there and at its resting end. A wheel's second controller has those axes in
+    ' the middle or not at all. Nothing when there is no such axis to go by, or not exactly one candidate passes.
+    Private Shared Function PedalsAtRest(lost As String, free As IReadOnlyList(Of Device), pedals As IEnumerable(Of DrivingBinding),
+                                    readRests As Func(Of IReadOnlyList(Of Device), IReadOnlyDictionary(Of String, DrivingInput.Sample))) As Device?
+        If pedals Is Nothing OrElse readRests Is Nothing Then Return Nothing
+        Dim own = pedals.Where(Function(b) String.Equals(b.DeviceId, lost, StringComparison.OrdinalIgnoreCase) AndAlso OneWay(b)).ToList()
+        If own.Count = 0 Then Return Nothing
+        Dim rests = readRests(free)
+        If rests Is Nothing Then Return Nothing
+        Dim passing = free.Where(Function(c)
+                                     Dim sample As DrivingInput.Sample = Nothing
+                                     Return rests.TryGetValue(c.Id, sample) AndAlso RestsAsBound(own, sample)
+                                 End Function).ToList()
+        If passing.Count <> 1 Then Return Nothing
+        Return passing(0)
+    End Function
+
+    Private Shared Function OneWay(binding As DrivingBinding) As Boolean
+        Return Array.IndexOf(DrivingControls.DirectAxes, binding.Input) >= 0 AndAlso
+               (binding.Calibration = "uniDirectionalNegative" OrElse binding.Calibration = "uniDirectionalPositive")
+    End Function
+
+    ' Whether a reading has these one-way axes at rest: inverted ones (uniDirectionalNegative, F1 2020's Fanatec pedals)
+    ' rest at the top of their travel, the others at the bottom. Readings run -1 to 1 (driving_input.dll).
+    Public Shared Function RestsAsBound(bindings As IEnumerable(Of DrivingBinding), sample As DrivingInput.Sample) As Boolean
+        If sample.Connected = 0UI OrElse sample.Values Is Nothing OrElse sample.Values.Length < 8 Then Return False
+        Dim checked = 0
+        For Each binding In bindings.Where(AddressOf OneWay)
+            Dim axis = Array.IndexOf(DrivingControls.DirectAxes, binding.Input)
+            Dim value = sample.Values(axis)
+            If (sample.Axes And (1UI << axis)) = 0UI OrElse Not Single.IsFinite(value) Then Return False
+            If If(binding.Calibration = "uniDirectionalNegative", value < 0.6F, value > -0.6F) Then Return False
+            checked += 1
+        Next
+        Return checked > 0
+    End Function
+
+    ' The connected devices' axes by instance GUID, read for a moment (a device just opened may not answer at once), or
+    ' Nothing when controllers can't be read. Tests replace it.
+    Public Shared Property ReadRests As Func(Of InstallContext, IntPtr, IReadOnlyList(Of Device), IReadOnlyDictionary(Of String, DrivingInput.Sample)) =
+        Function(context, window, wanted)
+            Try
+                Using input As New DrivingInput(DrivingInput.LibraryPath(context), window)
+                    Dim result As New Dictionary(Of String, DrivingInput.Sample)(StringComparer.OrdinalIgnoreCase)
+                    For attempt = 1 To 10
+                        For Each device In input.Devices.Where(Function(d) wanted.Any(Function(w) String.Equals(w.Id, d.Id, StringComparison.OrdinalIgnoreCase)))
+                            If result.ContainsKey(device.Id) Then Continue For
+                            Dim sample = input.Read(device)
+                            If sample.Connected <> 0UI Then result(device.Id) = sample
+                        Next
+                        If result.Count >= wanted.Count Then Exit For
+                        Threading.Thread.Sleep(30)
+                    Next
+                    Return result
+                End Using
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
+                Return Nothing
+            End Try
+        End Function
 
     ' The driving bindings on DirectInput devices.
     Public Shared Function Bound(driving As DrivingControls) As IEnumerable(Of Device)

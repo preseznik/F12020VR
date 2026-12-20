@@ -989,7 +989,8 @@ Partial Public Class MainForm
         If bound.Count = 0 Then Return (True, "")
         Dim connected = ControllerCheck.ListDevices(context, Handle)
         If connected Is Nothing Then Return (True, "")
-        Dim result = ControllerCheck.Resolve(bound, connected, wheelIds)
+        Dim result = ControllerCheck.Resolve(bound, connected, wheelIds, If(drivingUsed, driving.Bindings, Nothing),
+                                             Function(devices) ControllerCheck.ReadRests(context, Handle, devices))
         Dim note = ""
         If result.Moves.Count > 0 Then
             Dim moved As New List(Of String)
