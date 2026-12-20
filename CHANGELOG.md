@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.5 (Experimental)
+
 - **Frame generation 2x** (**Graphics → Performance → Frame generation 2x**, experimental, off by default): F1 2020
   renders at half the headset's rate and every other headset frame is made by the mod from the last one, moved to where
   your head and the car are by then. The game gets twice the time for each frame, and the strip shows `45/90 x2`. The

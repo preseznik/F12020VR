@@ -12,12 +12,12 @@ Public NotInheritable Class NewFeatures
     Public Const LastStable As String = "0.0.0"
     ' The next release. After every release, set the version after it; entries added since use it
     ' (NewFeaturesTests fails while this build is past NextVersion).
-    Public Const NextVersion As String = "0.0.4"
+    Public Const NextVersion As String = "0.0.5"
 
     ' Control or section names, and the version that first ships them: each launcher setting, section, option or
     ' button added since LastStable, with NextVersion at the time it was added. Empty right after a Stable release.
     Private Shared ReadOnly Since As New Dictionary(Of String, String)(StringComparer.Ordinal) From {
-        {"VrUpscale", "0.0.3"}}
+        {"VrUpscale", "0.0.3"}, {"FrameGeneration", "0.0.5"}, {"VrAntiAliasing", "0.0.5"}}
     Private Shared ReadOnly marked As New ConditionalWeakTable(Of Control, Object)
 
     Private Sub New()
