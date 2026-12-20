@@ -101,7 +101,10 @@ and processor's load in the headset while you try them.
 - To report a problem, turn on **Settings → Diagnostics → Logging**, play until
   it happens, then click **Open logs** and attach the newest session folder.
   Session logs older than 30 days are removed when the launcher opens; the
-  newest 20 always stay.
+  newest 20 always stay. **Settings → Diagnostics → Clean up…** lists older
+  logs, installed update downloads and anything a crashed session left in the
+  game folder, and moves the ones you tick to the Recycle Bin. Uninstalling
+  asks whether to do the same with all logs and downloads.
 
 Every option is explained in the launcher itself: **?** → **Instructions**, or
 the **Instructions** link on each tab.

@@ -5,7 +5,10 @@ Imports System.Text.RegularExpressions
 ' - session log folders (logs\yyyyMMdd-HHmmss: session.txt, the native log, lab captures) older than 30 days; the
 '   newest 20 always stay, whatever their age;
 ' - downloaded update installers (updates\<id>-F12020VR-<version>-Setup.exe) once this launcher is their version or
-'   newer, and unfinished downloads (.part) after a day.
+'   newer and, when the download left a receipt (Cleanup.vb), only while size and SHA-256 still match it (GRID2VR's
+'   verified downloads, fa5a7ae), and unfinished downloads (.part) after a day.
+' The window runs it when it opens and looks again every hour while it stays open (GRID2VR's DownloadCleanup.WhileOpen).
+' Settings > Diagnostics > Clean up (Cleanup.vb) offers the rest at the player's choice.
 ' Recovery records are pruned by SessionFiles itself (the newest 10). It never runs while a VR session or F1 2020 runs or
 ' recovery is pending, never follows links, leaves anything it doesn't recognise or that is fresh or in use, runs at
 ' most once a day for at most a few seconds, and never blocks the launcher. logs\cleanup.json records what it removed.
@@ -178,7 +181,8 @@ Public NotInheritable Class LogCleanup
                     remove = False
                 End Try
             End If
-            If Not remove Then Continue For
+            ' An installer that changed since it was downloaded (its receipt, Cleanup.vb) is not ours to judge.
+            If Not remove OrElse (Not match.Groups("part").Success AndAlso Cleanup.InstallerProblem(item.FullName) IsNot Nothing) Then Continue For
             Try
                 SafeFiles.NoLinks(item.FullName)
                 Dim size = item.Length
@@ -186,6 +190,12 @@ Public NotInheritable Class LogCleanup
                 item.Delete()
                 result.InstallersRemoved += 1 : result.FilesRemoved += 1 : result.BytesRemoved += size
                 Named(result, "updates\" & item.Name)
+                Dim receipt = Cleanup.ReceiptFor(item.FullName)
+                If Not match.Groups("part").Success AndAlso File.Exists(receipt) Then
+                    SafeFiles.NoLinks(receipt)
+                    result.BytesRemoved += New FileInfo(receipt).Length
+                    File.Delete(receipt)
+                End If
             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
                 Problem(result, ex) ' Still running, or held by antivirus: next time.
             End Try

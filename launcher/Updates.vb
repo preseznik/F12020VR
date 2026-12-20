@@ -185,7 +185,7 @@ Public NotInheritable Class UpdateService
         SafeFiles.NoLinks(folder) : Directory.CreateDirectory(folder)
         ' Earlier downloads are only kept until the next update; they never run again.
         For Each previous In Directory.EnumerateFiles(folder, "*-F12020VR-*-Setup.exe*").ToArray()
-            If Regex.IsMatch(Path.GetFileName(previous), "\A[0-9a-f]{32}-F12020VR-[0-9A-Za-z.\-]+-Setup\.exe(\.part)?\z") Then
+            If Regex.IsMatch(Path.GetFileName(previous), "\A[0-9a-f]{32}-F12020VR-[0-9A-Za-z.\-]+-Setup\.exe(\.part|\.sha256)?\z") Then
                 Try
                     File.Delete(previous)
                 Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
@@ -220,6 +220,11 @@ Public NotInheritable Class UpdateService
                 If Not String.Equals(SafeFiles.Hash(temporary), update.Digest, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("The update's checksum does not match GitHub. The download was discarded.")
                 token.ThrowIfCancellationRequested()
                 File.Move(temporary, target)
+                ' Its receipt (Cleanup.vb): a later cleanup removes the installer only while it is as it was downloaded.
+                Try
+                    Cleanup.WriteReceipt(target, update.Digest, update.Size)
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                End Try
                 Return target
             End Using
         Finally

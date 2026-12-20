@@ -128,5 +128,12 @@ begin
       MsgBox('F12020VR could not confirm that its files were restored. It was not uninstalled; recovery data was preserved.', mbError, MB_OK);
     exit;
   end;
+  // Asked, never assumed (a silent uninstall keeps everything), as DiRT1VR's uninstaller: the session logs and
+  // downloaded installers go to the Recycle Bin. Settings, profiles and driving controls always stay, for a reinstall.
+  if FileExists(Launcher) and not UninstallSilent then
+    if MsgBox('Also move F12020VR''s session logs and downloaded installers to the Recycle Bin?' + #13#10#13#10 +
+              'Your F12020VR settings, profiles and driving controls are kept either way, and F1 2020''s own saves and settings are never touched.',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      Exec(Launcher, '--cleanup-uninstall --game "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := True;
 end;

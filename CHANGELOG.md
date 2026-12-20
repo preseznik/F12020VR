@@ -6,6 +6,12 @@
   port, a driver update), the launcher now finds the half with your pedals by reading where they rest, instead of
   naming the wheel as not connected. F1 2020 is then shown only that half, as since 0.0.2, so the other half's idle
   axes can't hold the throttle, brake and clutch half pressed.
+- **Clean up** (**Settings → Diagnostics → Clean up…**): lists session logs older than the newest five, update
+  installers you already installed, unfinished downloads, logs of an F1 2020 folder that is gone, and a proxy or preset
+  a crashed session left in the game folder; the ones you tick move to the Recycle Bin. Settings, profiles, driving
+  controls and F1 2020's own files are never listed. Uninstalling asks whether to move all logs and downloads too.
+- The automatic cleanup also runs while the launcher stays open in the notification area, and removes a downloaded
+  installer only while it is exactly as it was downloaded.
 
 ## 0.0.6 (Experimental)
 

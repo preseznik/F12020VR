@@ -66,6 +66,8 @@ Partial Public Class MainForm
     Private ReadOnly save As New Button With {.Name = "SaveSettings", .Text = "Save settings", .AutoSize = True}
     Private ReadOnly recover As New Button With {.Name = "RestoreOriginalFiles", .Text = "Restore original files", .AutoSize = True}
     Private ReadOnly logs As New Button With {.Name = "OpenLogs", .Text = "Open logs", .AutoSize = True}
+    Private ReadOnly cleanUpButton As New Button With {.Name = "CleanUp", .Text = "Clean up…", .AutoSize = True}
+    Private ReadOnly cleanupTimer As New System.Windows.Forms.Timer With {.Interval = 3600000}
     Private ReadOnly about As New Button With {.Name = "HelpAbout", .Text = "?", .AutoSize = False, .Size = New Size(36, 36), .AccessibleName = "Help / About", .Margin = New Padding(0)}
     ' Settings > Launcher preferences.
     Private ReadOnly modernInterface As New AppearanceSwitch()
@@ -202,13 +204,20 @@ Partial Public Class MainForm
                                          End Sub)
         AddHandler recover.Click, Async Sub() Await RestoreAsync(False)
         AddHandler logs.Click, Sub() Run(Sub() AboutForm.OpenFolder(Path.Combine(context.UserRoot, "logs")))
+        AddHandler cleanUpButton.Click, Async Sub() Await CleanUpAsync()
         AddHandler about.Click, Sub() ShowAbout()
         AddHandler updateNotice.Click, Sub() ShowAbout()
         AddHandler Shown, Async Sub() Await StartupUpdateCheckAsync()
-        ' Old session logs and installed update downloads go in the background, at most once a day (LogCleanup.vb).
+        ' Old session logs and installed update downloads go in the background, at most once a day (LogCleanup.vb), also
+        ' while the launcher stays open in the notification area (GRID2VR's DownloadCleanup.WhileOpen): an hourly look that
+        ' does nothing within a day of the last cleanup or while a session runs.
         AddHandler Shown, Async Sub()
-                              If LogCleanup.AtStartup Then Await LogCleanup.RunAsync(context)
+                              If Not LogCleanup.AtStartup Then Return
+                              Await LogCleanup.RunAsync(context)
+                              cleanupTimer.Start()
                           End Sub
+        AddHandler cleanupTimer.Tick, Async Sub() Await LogCleanup.RunAsync(context)
+        AddHandler FormClosed, Sub() cleanupTimer.Dispose()
         AddHandler runtimeCheck.Click, Async Sub()
                                            runtimeCheck.Enabled = False
                                            Try
@@ -711,7 +720,33 @@ Partial Public Class MainForm
         LauncherLayout.StyleChoice(performanceDisplay, Me)
         LauncherLayout.Field(section, "FPS, GPU + CPU usage", performanceDisplay)
         section.Controls.Add(Info("PerformanceDisplayNote", "", PerformanceDisplayHelp))
+        LauncherLayout.Field(section, "Old files", cleanUpButton)
+        section.Controls.Add(Info("CleanUpNote", "", "Lists what F12020VR made and no longer needs: session logs older than the newest five, installed update downloads, logs of an F1 2020 folder that is gone, and a proxy or preset a crashed session left in the game folder. The ticked ones move to the Recycle Bin. Settings, profiles, driving controls and F1 2020's own files are never listed. Old logs also go by themselves after 30 days."))
     End Sub
+
+    ' Settings > Diagnostics > Clean up (Cleanup.vb): listed, ticked, then moved to the Recycle Bin. Public for the tests.
+    Public Async Function CleanUpAsync() As Task
+        If busy OrElse SessionActive Then Return
+        busy = True : RefreshState()
+        Try
+            notice.Text = "Looking for old files…"
+            Dim plan = Await Task.Run(Function() Cleanup.Plan(context))
+            notice.Text = ""
+            Dim chosen = CleanupForm.Choose(Me, plan)
+            If chosen Is Nothing Then Return
+            If chosen.Count = 0 Then
+                notice.Text = "Nothing was ticked, so nothing moved."
+                Return
+            End If
+            Dim result = Await Task.Run(Function() Cleanup.Run(context, chosen))
+            notice.Text = "Moved " & result.Moved.ToString(Globalization.CultureInfo.CurrentCulture) & If(result.Moved = 1, " item", " items") & ", " & Cleanup.FormatBytes(result.Bytes) & ", to the Recycle Bin." &
+                          If(result.Problems.Count > 0, " Left in place: " & String.Join(" ", result.Problems.Take(3)), "")
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            notice.Text = "Clean up stopped: " & ex.Message
+        Finally
+            busy = False : RefreshState()
+        End Try
+    End Function
 
     ' Settings > Launcher preferences: Modern interface (GRID Autosport VR's pill switch), applied at once.
     Private Sub BuildPreferences(body As Control)
@@ -929,6 +964,7 @@ Partial Public Class MainForm
         desktop.Enabled = valid AndAlso idle AndAlso Not files.Pending
         vr.Enabled = valid AndAlso idle
         recover.Enabled = idle AndAlso files.Pending
+        cleanUpButton.Enabled = idle
         RefreshSessionButtons()
     End Sub
 

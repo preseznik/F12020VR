@@ -7,6 +7,7 @@ Imports System.Windows.Forms
 '   F12020VR.exe --restore               restore files an interrupted session left
 '   F12020VR.exe --worker <operation>    the game folder's proxy, retried elevated when access is denied
 '   --discover, --check-install, --check-uninstall, --probe-runtime   for Setup and diagnostics
+'   F12020VR.exe --cleanup-plan <file> | --cleanup-run <file> | --cleanup-uninstall   Clean up (Cleanup.vb) from a shell or the uninstaller
 ' Lab options of --launch: --stop-after <seconds>, --diagnostics, --window 1280x720, --runtime-manifest <json>
 ' (xr-sim, for one), --research, --research-env NAME=VALUE (F12020VR_RESEARCH_* only, for the DX12 proxy too; development builds carry
 ' the research proxy), --benchmark <camera> [--track melbourne --weather clear --cars 20 --laps 1] to drive straight
@@ -51,6 +52,24 @@ Public Module Program
                 context.RequireClosed()
                 If New SessionFiles(context).Pending Then VrSession.Exclusive(Sub() VrSession.Restore(context))
                 Return 0
+            End If
+            If arguments.Contains("--cleanup-plan") OrElse arguments.Contains("--cleanup-run") Then
+                ' Clean up from a shell (support, tests), as DiRT1VR's: --cleanup-plan <file> writes what Settings >
+                ' Diagnostics > Clean up would list, --cleanup-run <file> moves the entries it ticks to the Recycle Bin and
+                ' writes what it did. Exit code 3 when something was left in place.
+                Dim moving = arguments.Contains("--cleanup-run")
+                Dim report = Path.GetFullPath(Argument(arguments, If(moving, "--cleanup-run", "--cleanup-plan"), Nothing))
+                Dim plan = Cleanup.Plan(context)
+                Dim result = If(moving, Cleanup.Run(context, plan.Items.Where(Function(item) item.Ticked)), Nothing)
+                SafeFiles.WriteAtomic(report, Text.Encoding.UTF8.GetBytes(String.Join(vbCrLf, Cleanup.Report(plan, result)) & vbCrLf))
+                Return If(result Is Nothing OrElse result.Problems.Count = 0, 0, 3)
+            End If
+            If arguments.Contains("--cleanup-uninstall") Then
+                ' The uninstaller's, when the player chose it: every session log and update download of this game folder.
+                ' Settings, profiles, driving controls and recovery records stay, for a reinstall.
+                Dim plan = Cleanup.Plan(context, everything:=True)
+                Dim chosen = plan.Items.Where(Function(item) item.Ticked AndAlso (item.Kind = CleanupKind.Installer OrElse item.Kind = CleanupKind.Download OrElse item.Kind = CleanupKind.SessionLogs))
+                Return If(Cleanup.Run(context, chosen, everything:=True).Problems.Count = 0, 0, 3)
             End If
             If arguments.Contains("--restore") Then
                 context.RequireClosed()
@@ -97,7 +116,7 @@ Public Module Program
                     ' The nonzero exit code still reports the failure to Setup.
                 End Try
             End If
-            If quiet OrElse arguments.Any(Function(a) a.StartsWith("--check", StringComparison.Ordinal) OrElse a = "--probe-runtime" OrElse a = "--discover") Then
+            If quiet OrElse arguments.Any(Function(a) a.StartsWith("--check", StringComparison.Ordinal) OrElse a.StartsWith("--cleanup", StringComparison.Ordinal) OrElse a = "--probe-runtime" OrElse a = "--discover") Then
                 Console.Error.WriteLine(ex.Message)
             Else
                 MessageBox.Show(ex.Message, "F12020VR", MessageBoxButtons.OK, MessageBoxIcon.Error)
