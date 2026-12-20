@@ -264,8 +264,9 @@ Public Class VrSession
         End Using
     End Sub
 
-    ' Restores whatever an interrupted session left, through the file worker for the game folder.
-    Public Shared Sub Restore(context As InstallContext)
+    ' Restores whatever an interrupted session left, through the file worker for the game folder, and SteamVR's desktop
+    ' theater. A note when the theater stayed off (SteamVR not running): its journal waits for the next restore.
+    Public Shared Function Restore(context As InstallContext) As String
         Dim files As New SessionFiles(context)
         Dim expected = "", name = SessionFiles.Dx12Proxy
         If files.Pending Then
@@ -273,7 +274,8 @@ Public Class VrSession
             expected = journal.ProxyHash : name = journal.ProxyName
         End If
         files.Recover(Sub() Worker.Invoke(context, "remove-proxy", expectedHash:=expected, proxyName:=name))
-    End Sub
+        Return SteamVrTheater.RestorePending(context)
+    End Function
 
     Private Sub Report(state As String, message As String, Optional failure As Exception = Nothing)
         status.State = state : status.Message = message : status.UpdatedUtc = DateTime.UtcNow
@@ -443,6 +445,9 @@ Public Class VrSession
             files.Prepare(proxyHash, Package.ProxyHashes(context), SessionFiles.Merge(SessionFiles.VrDisplay(scene.Width, scene.Height, stereo, stereo AndAlso settings.LighterReflections,
                                                                                                       settings.VrGraphicsQuality, quality, settings.VrAntiAliasing).Concat(RumbleLaunch.SessionChanges(telemetry)).Concat(options.GraphicsChanges)),
                           Sub() Worker.Invoke(context, "install-proxy", payload:=payload), benchmark, proxyName, presets)
+            ' SteamVR's automatic desktop theater off for the session (SteamVrTheater, DIRT3VR's); put back by Restore.
+            Dim theater = SteamVrTheater.Suppress(context, runtime)
+            File.AppendAllLines(Path.Combine(logFolder, "session.txt"), {"steamvr_theater=" & If(runtime.Mode <> "steamvr", "", If(theater <> "", theater, If(SteamVrTheater.Pending(context), "off for the session", "already off")))})
             Dim start = Session.DesktopStartInfo(context, If(options.Research, InstallContext.ExecutableName, InstallContext.Dx12ExecutableName))
             start.Environment("F12020VR_ACTIVE") = "1"
             ' The game keeps running without focus: the headset software, alt+tab or a lab run in the background.
@@ -551,9 +556,9 @@ Public Class VrSession
             If Not InstallContext.WaitUntilClosedAsync(InstallContext.CloseGrace).GetAwaiter().GetResult() Then
                 Throw New IOException("F1 2020 is still running. Close it, then choose Restore original files.")
             End If
-            Restore(context)
+            Dim restored = Restore(context)
             If benchmark IsNot Nothing Then DirectStart.RemoveSessionResults(context, resultsBefore, startedUtc)
-            Report("Ready", Ended("The VR session ended and the original files were restored."))
+            Report("Ready", Ended("The VR session ended and the original files were restored." & If(restored = "", "", " " & restored)))
         Catch ex As Exception
             Dim message = ex.Message
             If Not InstallContext.GameRunning() Then

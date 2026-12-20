@@ -130,6 +130,18 @@ Public Class InstallContext
 
     Public Const UnsupportedGame As String = "This F1_2020.exe is not supported: F12020VR needs the current Steam version of F1 2020 (version 1.0.75.9689, Steam build 6711724). Open F1 2020 in Steam → Properties → Installed Files → Verify integrity of game files, then try again. No game files were changed."
 
+    ' Why folder can't be the game folder, or "" (Settings > Paths and runtime > Choose game folder…).
+    Public Shared Function FolderProblem(folder As String) As String
+        Try
+            Dim candidate As New InstallContext(folder)
+            If Not File.Exists(Path.Combine(candidate.GameRoot, Dx12ExecutableName)) Then Return "F1 2020 isn't in that folder (no " & Dx12ExecutableName & "). In Steam, F1 2020 → Manage → Browse local files shows the right one."
+            candidate.ValidateGame()
+            Return ""
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return ex.Message
+        End Try
+    End Function
+
     ' Both executables of Steam build 6711724: F1_2020_dx12.exe runs play and VR, F1_2020.exe (DX11) the camera research.
     Public Sub ValidateGame()
         SafeFiles.NoLinks(GameRoot)
@@ -572,7 +584,29 @@ Public Module Discovery
         Return Nothing
     End Function
 
+    ' Settings > Paths and runtime > Choose game folder…: the player's choice, used at every later start while it still
+    ' has F1 2020 (one file beside the game folders' data folders; the tests point it elsewhere).
+    Public Property ChoiceFile As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "F12020VR", "game-folder.txt")
+
+    Public Function ChosenGameFolder() As String
+        Try
+            If Not File.Exists(ChoiceFile) Then Return Nothing
+            Dim folder = File.ReadAllText(ChoiceFile).Trim()
+            If folder = "" OrElse Not Path.IsPathFullyQualified(folder) OrElse Not File.Exists(Path.Combine(folder, InstallContext.Dx12ExecutableName)) Then Return Nothing
+            Return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is NotSupportedException
+            Return Nothing
+        End Try
+    End Function
+
+    Public Sub ChooseGameFolder(folder As String)
+        SafeFiles.WriteAtomic(ChoiceFile, Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))))
+    End Sub
+
+    ' The chosen folder, the one Setup installed the launcher in, then Steam's libraries.
     Public Function GamePath() As String
+        Dim chosen = ChosenGameFolder()
+        If chosen IsNot Nothing Then Return chosen
         Dim near = GameFolderNear(AppContext.BaseDirectory)
         If near IsNot Nothing Then Return near
         For Each root In SteamLibraries()

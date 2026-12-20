@@ -50,7 +50,7 @@ Public Module Program
             If arguments.Contains("--check-uninstall") Then
                 ' Uninstalling first restores whatever an interrupted session left.
                 context.RequireClosed()
-                If New SessionFiles(context).Pending Then VrSession.Exclusive(Sub() VrSession.Restore(context))
+                If New SessionFiles(context).Pending OrElse SteamVrTheater.Pending(context) Then VrSession.Exclusive(Sub() VrSession.Restore(context))
                 Return 0
             End If
             If arguments.Contains("--cleanup-plan") OrElse arguments.Contains("--cleanup-run") Then
@@ -73,8 +73,9 @@ Public Module Program
             End If
             If arguments.Contains("--restore") Then
                 context.RequireClosed()
-                VrSession.Exclusive(Sub() VrSession.Restore(context))
-                Console.WriteLine("Original files restored.")
+                Dim theater = ""
+                VrSession.Exclusive(Sub() theater = VrSession.Restore(context))
+                Console.WriteLine("Original files restored." & If(theater = "", "", " " & theater))
                 Return 0
             End If
             If arguments.Contains("--probe-runtime") Then
@@ -325,16 +326,27 @@ Public Module Program
             ' Installer detection is optional; the launcher does not depend on it.
         End Try
         Try
-            Using mainWindow As New MainForm(context)
-                instance.Listen(Sub()
-                                    Try
-                                        If mainWindow.IsHandleCreated AndAlso Not mainWindow.IsDisposed Then mainWindow.BeginInvoke(New Action(AddressOf mainWindow.ShowFromBackground))
-                                    Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ObjectDisposedException
-                                        ' The launcher is closing.
-                                    End Try
-                                End Sub)
-                Application.Run(mainWindow)
-            End Using
+            ' Choose game folder… closes the window and opens it again for the chosen folder.
+            Dim shown As MainForm = Nothing
+            instance.Listen(Sub()
+                                Try
+                                    Dim window = shown
+                                    If window IsNot Nothing AndAlso window.IsHandleCreated AndAlso Not window.IsDisposed Then window.BeginInvoke(New Action(AddressOf window.ShowFromBackground))
+                                Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ObjectDisposedException
+                                    ' The launcher is closing.
+                                End Try
+                            End Sub)
+            Do
+                Dim switchTo As String
+                Using mainWindow As New MainForm(context)
+                    shown = mainWindow
+                    Application.Run(mainWindow)
+                    switchTo = mainWindow.SwitchToGameFolder
+                    shown = Nothing
+                End Using
+                If switchTo Is Nothing Then Exit Do
+                context = New InstallContext(switchTo)
+            Loop
         Finally
             running?.Dispose()
         End Try

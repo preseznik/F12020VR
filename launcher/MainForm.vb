@@ -16,6 +16,7 @@ Partial Public Class MainForm
     ' Settings > Paths and runtime: the chosen runtime's .json (VDXR's and SteamVR's are found on their own).
     Private ReadOnly runtimeFile As New Label With {.Name = "RuntimeFile", .AutoSize = True, .UseMnemonic = False, .Margin = New Padding(0, 6, 8, 0)}
     Private ReadOnly runtimeBrowse As New Button With {.Name = "BrowseRuntime", .Text = "Browse…", .AutoSize = True}
+    Private ReadOnly chooseGame As New Button With {.Name = "ChooseGameFolder", .Text = "Choose game folder…", .AutoSize = True}
     Private steamManifest As String = "", vdxrManifest As String = "", otherManifest As String = ""
     Private ReadOnly windowChoice As New ComboBox With {.Name = "VrWindowSize", .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 200}
     Private ReadOnly stereo As New CheckBox With {.Name = "VrStereo", .Text = "Head-tracked 3D while driving", .AutoSize = True}
@@ -621,7 +622,10 @@ Partial Public Class MainForm
     ' Settings > Paths and runtime.
     Private Sub BuildPaths(body As Control)
         Dim section = LauncherLayout.Section(body, "Paths and runtime")
-        LauncherLayout.Field(section, "Game folder", New Label With {.Text = context.GameRoot, .AutoSize = True, .Name = "GameFolder", .UseMnemonic = False})
+        Dim gameRow As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = True, .Margin = New Padding(0)}
+        gameRow.Controls.AddRange({New Label With {.Text = context.GameRoot, .AutoSize = True, .Name = "GameFolder", .UseMnemonic = False, .Anchor = AnchorStyles.Left}, chooseGame})
+        LauncherLayout.Field(section, "Game folder", gameRow)
+        AddHandler chooseGame.Click, Sub() ChooseGameFolder()
         LauncherLayout.Field(section, "Executable", New Label With {.Text = InstallContext.Dx12ExecutableName & " (DirectX 12), for play and VR.", .AutoSize = True, .Name = "GameExecutable"})
         For Each mode In RuntimeModes
             runtimeChoice.Items.Add(If(mode = "system", VrRuntime.SystemName, If(mode = "other", VrRuntime.OtherName, VrRuntime.Label(mode))))
@@ -660,6 +664,39 @@ Partial Public Class MainForm
             Case Else : runtimeFile.Text = If(otherManifest <> "", otherManifest, "No file chosen: Browse… to the runtime's .json.")
         End Select
         If runtimeFile.Text = "" Then runtimeFile.Text = "Not found: Browse… to the runtime's .json."
+    End Sub
+
+    ' Settings > Paths and runtime > Choose game folder… (DIRT3VR's and GAS's): another F1 2020 folder, checked at once.
+    ' The window then opens again for that folder, with its own settings and sessions; F12020VR remembers the choice.
+    Public ReadOnly Property SwitchToGameFolder As String
+
+    ' The folder picker (the tests answer it instead).
+    <System.ComponentModel.Browsable(False), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)>
+    Public Property PickGameFolder As Func(Of String, String) = Function(current)
+                                                                  Using picker As New FolderBrowserDialog With {.Description = "Choose the F1 2020 folder (the one with F1_2020_dx12.exe)", .UseDescriptionForTitle = True,
+                                                                                                                .InitialDirectory = If(Directory.Exists(current), current, "")}
+                                                                      Return If(picker.ShowDialog(Me) = DialogResult.OK, picker.SelectedPath, Nothing)
+                                                                  End Using
+                                                              End Function
+
+    Private Sub ChooseGameFolder()
+        If busy OrElse SessionActive Then Return
+        If InstallContext.GameRunning() Then notice.Text = "Close F1 2020 before choosing another game folder." : Return
+        If files.Pending OrElse SteamVrTheater.Pending(context) Then notice.Text = "Restore original files first: this folder still has a VR session's changes." : Return
+        Dim chosen = PickGameFolder(context.GameRoot)
+        If String.IsNullOrWhiteSpace(chosen) Then Return
+        Dim problem = InstallContext.FolderProblem(chosen)
+        If problem <> "" Then notice.Text = "That folder can't be used: " & problem : Return
+        Dim folder = New InstallContext(chosen).GameRoot
+        If String.Equals(folder, context.GameRoot, StringComparison.OrdinalIgnoreCase) Then notice.Text = "F12020VR already uses that folder." : Return
+        If HasUnsavedSettings() AndAlso Not ConfirmPrompt("Unsaved launcher settings", "Each game folder keeps its own launcher settings. Switch without saving the changes made here? Choose Cancel to keep them.") Then Return
+        Try
+            Discovery.ChooseGameFolder(folder)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            notice.Text = "The choice couldn't be saved: " & ex.Message : Return
+        End Try
+        _SwitchToGameFolder = folder
+        Close()
     End Sub
 
     ' Picks the chosen runtime's manifest and checks it at once (a 64-bit library, the expected file for VDXR and SteamVR).
@@ -956,15 +993,17 @@ Partial Public Class MainForm
             valid = True
             state.Text = If(SessionActive, "A VR session is running. F12020VR restores the original files when F1 2020 closes.",
                             If(files.Pending, "Files from an earlier VR session have not been restored yet. Choose Restore original files.",
-                               "Supported F1 2020 found (Steam build 6711724). Launch VR shows the race in head-tracked 3D; menus and loading screens appear on a flat screen in front of you."))
+                            If(SteamVrTheater.Pending(context), "SteamVR's desktop theater is still off from an earlier VR session. Start SteamVR, then choose Restore original files.",
+                               "Supported F1 2020 found (Steam build 6711724). Launch VR shows the race in head-tracked 3D; menus and loading screens appear on a flat screen in front of you.")))
         Catch ex As IOException
             state.Text = ex.Message
         End Try
         Dim idle = Not busy AndAlso Not SessionActive
         desktop.Enabled = valid AndAlso idle AndAlso Not files.Pending
         vr.Enabled = valid AndAlso idle
-        recover.Enabled = idle AndAlso files.Pending
+        recover.Enabled = idle AndAlso (files.Pending OrElse SteamVrTheater.Pending(context))
         cleanUpButton.Enabled = idle
+        chooseGame.Enabled = idle
         RefreshSessionButtons()
     End Sub
 
@@ -1147,11 +1186,12 @@ Partial Public Class MainForm
         busy = True : RefreshState()
         Try
             notice.Text = "Restoring original files…"
+            Dim theater = ""
             Await Task.Run(Sub()
                                context.RequireClosed()
-                               VrSession.Exclusive(Sub() VrSession.Restore(context))
+                               VrSession.Exclusive(Sub() theater = VrSession.Restore(context))
                            End Sub)
-            notice.Text = If(automatic, "F12020VR restored the files an interrupted VR session had left changed.", "Original files restored.")
+            notice.Text = If(automatic, "F12020VR restored the files an interrupted VR session had left changed.", "Original files restored.") & If(theater = "", "", " " & theater)
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException
             notice.Text = ex.Message
         Finally

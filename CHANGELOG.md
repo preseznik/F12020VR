@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Choose game folder…** (**Settings → Paths and runtime**): use another F1 2020 folder. The folder is checked at
+  once, the launcher opens again for it with that folder's own settings, and F12020VR remembers the choice.
+- **SteamVR's desktop theater** stays off during SteamVR sessions, so SteamVR doesn't also show F1 2020 on its big
+  virtual screen. Your own setting comes back when the game closes, or with **Restore original files** if SteamVR was
+  closed first.
+
 ## 0.0.7 (Experimental)
 
 - **Wheels that are two controllers** (a Fanatec CSL DD): when Windows gives such a wheel a new identity (another USB
