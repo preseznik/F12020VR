@@ -180,7 +180,8 @@ Public Class SessionFiles
     ' displayMode 0 = windowed, 1 = fullscreen, 2 = windowed fullscreen (F1_2020.exe's telemetry formatter at 228353).
     ' quality: Graphics > Quality's choices (GraphicsCatalog); effective: what the session runs with (the game's settings with
     ' those over them), to keep Lighter reflections from raising a lighter car reflections choice.
-    ' antiAliasing: LauncherSettings.VrAntiAliasing for 3D ("cmaa2" or "off"; "" leaves CMAA2 as the game has it).
+    ' antiAliasing: LauncherSettings.VrAntiAliasing for 3D ("cmaa2", "taa", "dlss" or "off"; "" leaves CMAA2 as the game
+    ' has it). TAA and DLSS need matched eyes (the session's F12020VR_MATCHED_EYES).
     Public Shared Function VrDisplay(width As Integer, height As Integer, Optional stereo As Boolean = False, Optional lighterReflections As Boolean = False,
                                      Optional quality As IDictionary(Of String, String) = Nothing, Optional effective As IDictionary(Of String, String) = Nothing,
                                      Optional antiAliasing As String = "") As IReadOnlyList(Of GraphicsChange)
@@ -194,13 +195,16 @@ Public Class SessionFiles
                 New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "x", .Keep = True},
                 New GraphicsChange With {.Element = "graphics_card/resolution/windowPosition", .Attribute = "y", .Keep = True}})
         If stereo Then
-            ' One eye per game frame: effects that carry the previous frame's camera (TAA, DLSS, checkerboard, motion blur)
-            ' would mix the eyes, and dynamic resolution would change each eye's sharpness (ProJict 56032356).
-            changes.AddRange({Change("antialiasing", "taa", "false"), Change("antialiasing", "dlss", "false"), Change("antialiasing", "checkerboard", "false"),
+            ' One eye per game frame: checkerboard rendering and motion blur carry the previous frame (the other eye's), and
+            ' dynamic resolution would change each eye's sharpness (ProJict 56032356). TAA and DLSS only as chosen, with
+            ' matched eyes: DLSS alone (the lab's DLSS Quality, docs/research/foveated-rendering.md), TAA alone.
+            changes.AddRange({Change("antialiasing", "taa", If(antiAliasing = "taa", "true", "false")), Change("antialiasing", "dlss", If(antiAliasing = "dlss", "true", "false")),
+                              Change("antialiasing", "checkerboard", "false"),
                               Change("postprocess", "motionBlur", "false"), Change("dynamicresolution_enabled", "value", "false")})
             ' FidelityFX sharpening (cas) sharpens TAA's output: without TAA both eyes are black (lap 20261202-231505).
             changes.Add(Change("antialiasing", "cas", "0"))
-            ' CMAA2 smooths edges within each frame, so it never mixes the eyes (about 3 % of the frame rate).
+            ' CMAA2 smooths edges within each frame, so it never mixes the eyes (about 3 % of the frame rate); off with TAA
+            ' and DLSS, which smooth edges themselves.
             If antiAliasing <> "" Then changes.Add(Change("antialiasing", "cmaa2", If(antiAliasing = "cmaa2", "true", "false")))
             If lighterReflections Then
                 ' Graphics > Performance: the game's own cheaper modes (F1_2020_dx12.exe 128ecb0 / 128efe0 parse them). The

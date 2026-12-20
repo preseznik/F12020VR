@@ -11,6 +11,11 @@
 namespace f12020vr {
 // CopyTextureRegion needs both resources in one format family: 8-bit RGBA = 1, BGRA = 2, anything else = 0.
 unsigned FormatFamily(DXGI_FORMAT format) noexcept;
+// CopyResource's rule: the same format, or two of one typeless group (the 8-bit colour families, and the depth formats
+// with the typeless storage a copy of them is kept in).
+bool CopyCompatible(DXGI_FORMAT a,DXGI_FORMAT b) noexcept;
+// The typeless group a depth texture's copy is kept in (its depth plane read as R32 or R24), or UNKNOWN.
+DXGI_FORMAT DepthStorage(DXGI_FORMAT format) noexcept;
 
 // A CPU copy of the top-left width x height of an image, filled by D3D12QueueCopy::Copy (lab captures, tests).
 struct D3D12Readback {
@@ -21,6 +26,8 @@ struct D3D12Readback {
     bool rgba{}; // RGBA byte order; BGRA otherwise
     // A readback buffer for image's first subresource; kept while the size stays the same.
     bool Prepare(ID3D12Device* device,ID3D12Resource* image,UINT width,UINT height);
+    // The whole first subresource of a texture of any format (a depth texture's depth plane), for ReadSubresource.
+    bool PrepareWhole(ID3D12Device* device,ID3D12Resource* texture);
     // After the copy completed (D3D12QueueCopy::WaitIdle): rows of width pixels, footprint.Footprint.RowPitch apart.
     const uint8_t* Map();
     void Unmap() noexcept;
@@ -88,6 +95,18 @@ public:
     // One whole texture into another of the same size and format (the video walls' picture, last_frame.h); each is
     // taken from the state given for it and left in it.
     bool Whole(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState);
+    // A depth texture's depth plane (subresource 0) into another texture of its typeless group: only that plane of the
+    // source changes state (its stencil plane may be elsewhere); the target is taken from and left in targetState.
+    bool DepthPlane(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState);
+    // Any recording on this queue's list (frame generation's passes, frame_reprojection.h), submitted as the copies are;
+    // record returns false only before it recorded anything.
+    template<class Record> bool Run(Record&& record) {
+        if(!Begin()) return false;
+        const bool recorded=record(list_.Get());
+        return Submit() && recorded;
+    }
+    // A texture's first subresource into a readback from PrepareWhole (lab captures); the texture stays in its state.
+    bool ReadSubresource(ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState,D3D12Readback& readback);
     bool WaitIdle() noexcept;
     // The HUD's coverage (a full-screen layer of UI over the 3D scene: a fade, a title card, a menu's dimmed backdrop).
     // Hud() with an image also copies ProbePoints texels of the HUD target (four corners 3 % in, and the centre) into a

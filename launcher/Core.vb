@@ -404,10 +404,19 @@ Public Class LauncherSettings
     Public Property LighterReflections As Boolean
     ' Mirrors and reflections rendered on one game frame of each stereo pair only (experimental; shadows always render).
     Public Property SharedOncePerPair As Boolean
-    ' Anti-aliasing in 3D (ProJict 56032356, docs/research/each-eye.md): TAA, DLSS and checkerboard rendering take the
-    ' previous frame, the other eye's in 3D, so 3D sessions turn them off. CMAA2, F1 2020's own edge smoothing within
-    ' each frame, replaces them ("cmaa2", the default) unless the player turns it off ("off").
-    Public Shared ReadOnly VrAntiAliasingModes As String() = {"cmaa2", "off"}
+    ' Frame generation 2x (experimental, docs/research/frame-generation.md): 3D renders at half the headset's rate and a
+    ' frame made from the last pair's eyes and depth fills each gap.
+    Public Property FrameGeneration As Boolean
+    ' Anti-aliasing in 3D (ProJict 56032356 and 7f002fdd, docs/research/each-eye.md, foveated-rendering.md): CMAA2, F1
+    ' 2020's own edge smoothing within each frame ("cmaa2", the default); DLSS ("dlss"), which takes the previous frame,
+    ' the other eye's in 3D, and works once both eyes render the same horizontal field of view (matched eyes,
+    ' MatchesEyes: the scene is made wider to keep the eyes' sharpness, EyeFov); or none ("off"). The game's TAA with
+    ' matched eyes flickers and smears in motion (docs/research/foveated-rendering.md, 2026-12-20) and stays a lab
+    ' switch (F12020VR_RESEARCH_TAA_EYES=matched); checkerboard rendering and FidelityFX sharpening stay off.
+    Public Shared ReadOnly VrAntiAliasingModes As String() = {"cmaa2", "dlss", "off"}
+    Public Shared Function MatchesEyes(mode As String) As Boolean
+        Return mode = "taa" OrElse mode = "dlss"
+    End Function
     Public Property VrAntiAliasing As String = "cmaa2"
     ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb), field -> choice id; an absent option
     ' keeps the game's own setting.
@@ -455,7 +464,7 @@ Public Class LauncherSettings
         If VdxrRuntimeManifest Is Nothing OrElse VdxrRuntimeManifest.Length > 32768 Then Throw New IOException("Invalid VDXR runtime path.")
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
-        If Not VrAntiAliasingModes.Contains(VrAntiAliasing) Then Throw New IOException("Choose CMAA2 or Off for anti-aliasing in 3D.")
+        If Not VrAntiAliasingModes.Contains(VrAntiAliasing) Then Throw New IOException("Choose CMAA2, DLSS or Off for anti-aliasing in 3D.")
         If Not CockpitWheels.Contains(CockpitWheel) Then Throw New IOException("Choose Default or Follow for the cockpit steering wheel.")
         If WheelRotation < MinWheelRotation OrElse WheelRotation > MaxWheelRotation Then
             Throw New IOException("Choose a wheel rotation from " & MinWheelRotation & "° to " & MaxWheelRotation & "°.")

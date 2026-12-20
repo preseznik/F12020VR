@@ -70,6 +70,9 @@ Public NotInheritable Class GraphicsRecommendation
         Dim measured = last?.Performance
         If measured Is Nothing Then Return New Result With {.Reason = "No measured 3D session yet. " & AfterSession}
         If Not measured.Usable OrElse measured.Scale < 50 OrElse measured.Scale > 300 Then Return New Result With {.Reason = "The last 3D session was too short to measure. " & AfterSession}
+        If last.FrameGeneration OrElse current.FrameGeneration Then
+            Return New Result With {.Reason = "Recommend tunes 3D for the headset's full frame rate. Turn Frame generation off, Launch VR and drive in 3D for at least 10 seconds, then choose Recommend again."}
+        End If
         Dim sameQuality = last.VrQuality IsNot Nothing AndAlso catalog.Format(last.VrQuality) = catalog.Format(currentQuality)
         If last.Fov <> LastVrSession.FovKey(current.VrFovWidth(), current.VrFovHeight()) OrElse last.LighterReflections <> current.LighterReflections OrElse
            last.SharedOncePerPair <> current.SharedOncePerPair OrElse last.AntiAliasing <> current.VrAntiAliasing OrElse Not sameQuality Then

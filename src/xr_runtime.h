@@ -38,6 +38,9 @@ public:
         // pair; ShowPerfPanel places it below the view (follow) or below the recentered HUD.
         Eye AcquirePerfPanel();
         bool ShowPerfPanel(bool follow) noexcept;
+        // Frame generation (screen_vr12.cpp): the stereo layer carries these views instead of this frame's, the ones its
+        // images were rendered or generated with (LocateViews). Until the frame ends.
+        bool SetLayerViews(const std::array<XrView,2>& views) noexcept;
         bool Submit() noexcept;
         // follow: the panel stays ahead of the current view instead of the recentered reference; right and up move it
         // sideways and up (metres, in the panel's own frame). Distance 0.15-20 m, width 0.1-2 x distance (the HUD size 10-200 %), height at most
@@ -135,7 +138,16 @@ public:
     DXGI_FORMAT Format() const noexcept { return format_; }
     // The headset's frame period from the last xrWaitFrame, 0 before the first frame.
     XrDuration DisplayPeriod() const noexcept { return displayPeriod_; }
+    // The predicted display time of the last frame begun, 0 before the first.
+    XrTime DisplayTime() const noexcept { return displayTime_; }
+    // Frame generation: both eyes' views at a display time of the caller's choosing (a later headset frame), cropped and
+    // matched as a stereo frame's are. Owner thread, between frames, once centred.
+    bool LocateViews(XrTime displayTime,std::array<XrView,2>& views) noexcept;
+    // A pose in the reference space (LocateViews, Frame::Views) relative to the recentered reference.
+    XrPosef RelativePose(const XrPosef& pose) const;
     std::array<uint32_t,4> EyeDimensions() const noexcept;
+    // D3D12: an eye image's description (size, format, flags), for textures that hold an eye's picture until its frame.
+    bool EyeImageDesc(D3D12_RESOURCE_DESC& desc) const noexcept;
 private:
     friend struct XrRuntimeTestAccess;
     struct Swapchain {
@@ -182,8 +194,11 @@ private:
     XrPosef seatPose_{{0,0,0,1},{0,0,0}};
     XrExtent2Df seatSize_{};
     std::array<XrView,2> views_{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+    std::array<XrView,2> layerViews_{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+    bool layerViewsSet_{};
+    void ShapeViews(std::array<XrView,2>& views); // throws std::invalid_argument for a view that isn't finite
     float fovWidth_=1.f,fovHeight_=1.f;
-    bool matchHorizontal_{},matchReported_{};
+    bool matchHorizontal_{},matchReported_{},fovWritten_{};
     XrPosef reference_{{0,0,0,1},{0,0,0}};
     XrTime displayTime_{};
     XrDuration displayPeriod_{};

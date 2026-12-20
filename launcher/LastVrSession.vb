@@ -14,6 +14,7 @@ Public NotInheritable Class LastVrSession
     Public Property Fov As String = "100x100"
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
+    Public Property FrameGeneration As Boolean
     ' Anti-aliasing in 3D ("cmaa2" or "off"; "off" for sessions from before the choice, which had none).
     Public Property AntiAliasing As String = "off"
     ' A lab run (--stop-after): never the player's last session.
@@ -38,6 +39,7 @@ Public NotInheritable Class LastVrSession
         Dim result As New LastVrSession With {.Started = started, .Folder = folder,
             .LighterReflections = values.TryGetValue("lighter_reflections", value) AndAlso value = "1",
             .SharedOncePerPair = values.TryGetValue("shared_once_per_pair", value) AndAlso value = "1",
+            .FrameGeneration = values.TryGetValue("frame_generation", value) AndAlso value = "2x",
             .Lab = values.TryGetValue("stop_after_s", value) AndAlso value <> ""}
         If values.TryGetValue("fov", value) AndAlso value <> "" Then result.Fov = value
         If values.TryGetValue("vr_antialiasing", value) AndAlso value <> "" Then result.AntiAliasing = value

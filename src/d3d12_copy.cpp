@@ -27,6 +27,30 @@ unsigned FormatFamily(DXGI_FORMAT format) noexcept {
     }
 }
 
+DXGI_FORMAT DepthStorage(DXGI_FORMAT format) noexcept {
+    switch(format) {
+    case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32G8X24_TYPELESS;
+    case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24G8_TYPELESS;
+    case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_TYPELESS;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+bool CopyCompatible(DXGI_FORMAT a,DXGI_FORMAT b) noexcept {
+    if(a==b) return true;
+    if(FormatFamily(a)) return FormatFamily(a)==FormatFamily(b);
+    const auto group=[](DXGI_FORMAT format) {
+        switch(format) {
+        case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return 1;
+        case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: return 2;
+        case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_D32_FLOAT: case DXGI_FORMAT_R32_FLOAT: return 3;
+        case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_D16_UNORM: case DXGI_FORMAT_R16_UNORM: return 4;
+        default: return 0;
+        }
+    };
+    return group(a) && group(a)==group(b);
+}
+
 bool D3D12HudTarget::Create(ID3D12Device* device,UINT textureWidth,UINT textureHeight) {
     *this={};
     if(!device || !textureWidth || !textureHeight) return false;
@@ -71,6 +95,25 @@ bool D3D12Readback::Prepare(ID3D12Device* device,ID3D12Resource* image,UINT copy
         *this={}; return false;
     }
     size=total; width=copyWidth; height=copyHeight; rgba=FormatFamily(desc.Format)==1;
+    return true;
+}
+
+bool D3D12Readback::PrepareWhole(ID3D12Device* device,ID3D12Resource* texture) {
+    const auto desc=texture->GetDesc();
+    if(buffer && width==desc.Width && height==desc.Height) return true;
+    *this={};
+    if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width>16384 || !desc.Height) return false;
+    UINT rows{}; UINT64 rowSize{},total{};
+    device->GetCopyableFootprints(&desc,0,1,0,&footprint,&rows,&rowSize,&total);
+    if(!total || total==~0ull) return false;
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC resource{};
+    resource.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; resource.Width=total; resource.Height=1; resource.DepthOrArraySize=1; resource.MipLevels=1;
+    resource.SampleDesc.Count=1; resource.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if(FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&resource,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&buffer)))) {
+        *this={}; return false;
+    }
+    size=total; width=UINT(desc.Width); height=desc.Height; rgba=FormatFamily(desc.Format)==1;
     return true;
 }
 
@@ -172,11 +215,49 @@ bool D3D12QueueCopy::Submit() {
     return true;
 }
 
+bool D3D12QueueCopy::DepthPlane(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState) {
+    if(!target || !source || target==source) return false;
+    const auto to=target->GetDesc(),from=source->GetDesc();
+    if(to.Width!=from.Width || to.Height!=from.Height || !CopyCompatible(to.Format,from.Format)) return false;
+    if(!Begin()) return false;
+    D3D12_RESOURCE_BARRIER barriers[2]; UINT count{};
+    if(targetState!=D3D12_RESOURCE_STATE_COPY_DEST) barriers[count++]=Transition(target,targetState,D3D12_RESOURCE_STATE_COPY_DEST);
+    if(sourceState!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        barriers[count]=Transition(source,sourceState,D3D12_RESOURCE_STATE_COPY_SOURCE); barriers[count].Transition.Subresource=0; ++count;
+    }
+    if(count) list_->ResourceBarrier(count,barriers);
+    D3D12_TEXTURE_COPY_LOCATION destination{},origin{};
+    destination.pResource=target; destination.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; destination.SubresourceIndex=0;
+    origin.pResource=source; origin.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; origin.SubresourceIndex=0;
+    list_->CopyTextureRegion(&destination,0,0,0,&origin,nullptr);
+    for(UINT i=0;i<count;++i) std::swap(barriers[i].Transition.StateBefore,barriers[i].Transition.StateAfter);
+    if(count) list_->ResourceBarrier(count,barriers);
+    return Submit();
+}
+
+bool D3D12QueueCopy::ReadSubresource(ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState,D3D12Readback& readback) {
+    if(!source || !readback.buffer) return false;
+    const auto desc=source->GetDesc();
+    if(desc.Width!=readback.width || desc.Height!=readback.height) return false;
+    if(!Begin()) return false;
+    // Subresource 0 only: a depth-stencil texture's depth plane.
+    D3D12_RESOURCE_BARRIER barrier=Transition(source,sourceState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    barrier.Transition.Subresource=0;
+    if(sourceState!=D3D12_RESOURCE_STATE_COPY_SOURCE) list_->ResourceBarrier(1,&barrier);
+    D3D12_TEXTURE_COPY_LOCATION from{},to{};
+    from.pResource=source; from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex=0;
+    to.pResource=readback.buffer.Get(); to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint=readback.footprint;
+    list_->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+    if(sourceState!=D3D12_RESOURCE_STATE_COPY_SOURCE) list_->ResourceBarrier(1,&barrier);
+    return Submit();
+}
+
 bool D3D12QueueCopy::Whole(ID3D12Resource* target,D3D12_RESOURCE_STATES targetState,ID3D12Resource* source,D3D12_RESOURCE_STATES sourceState) {
     if(!target || !source || target==source) return false;
     const auto to=target->GetDesc(),from=source->GetDesc();
     if(to.Dimension!=from.Dimension || to.Width!=from.Width || to.Height!=from.Height || to.DepthOrArraySize!=from.DepthOrArraySize || to.MipLevels!=from.MipLevels ||
-       to.Format!=from.Format || to.SampleDesc.Count!=from.SampleDesc.Count) return false;
+       !CopyCompatible(to.Format,from.Format) || to.SampleDesc.Count!=from.SampleDesc.Count) return false;
     if(!Begin()) return false;
     // A state that already allows the copy needs no barrier (and a barrier to the same state is an error).
     D3D12_RESOURCE_BARRIER barriers[2]; UINT count{};

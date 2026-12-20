@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 namespace f12020vr {
 using Microsoft::WRL::ComPtr;
@@ -317,7 +318,7 @@ bool XrRuntime::StartFrame(uint64_t sequence,FrameMode mode) noexcept {
     if(!Check(xrWaitFrame(session_,&wait,&state),"wait frame")) return false;
     XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
     if(!Check(xrBeginFrame(session_,&begin),"begin frame")) return false;
-    frameOpen_=true; frameFailed_=frameRenderable_=seatShown_=perfShown_=false; frameMode_=mode; ++generation_; displayTime_=state.predictedDisplayTime;
+    frameOpen_=true; frameFailed_=frameRenderable_=seatShown_=perfShown_=layerViewsSet_=false; frameMode_=mode; ++generation_; displayTime_=state.predictedDisplayTime;
     if(state.predictedDisplayPeriod>0) displayPeriod_=state.predictedDisplayPeriod;
     for(auto& eye:eyes_) { eye.completed=false; eye.acquired=eye.waited=false; }
     if(!state.shouldRender) { ReportWait(false,0); EndFrame(generation_,false); return false; }
@@ -333,19 +334,10 @@ bool XrRuntime::StartFrame(uint64_t sequence,FrameMode mode) noexcept {
         ReportWait(true,tracking.viewStateFlags); EndFrame(generation_,false); return false;
     }
     try {
-        for(auto& view:views_) {
+        if(frameMode_==FrameMode::Stereo) ShapeViews(views_);
+        else for(auto& view:views_) {
             if(!math::Finite(view.pose.position) || !math::ValidFov(view.fov)) throw std::invalid_argument("Invalid XR view");
             view.pose.orientation=math::Normalize(view.pose.orientation);
-        }
-        if(frameMode_==FrameMode::Stereo && (fovWidth_<1.f || fovHeight_<1.f))
-            for(auto& view:views_) view.fov=math::CropFov(view.fov,fovWidth_,fovHeight_);
-        if(frameMode_==FrameMode::Stereo && matchHorizontal_) {
-            const float left=std::min(views_[0].fov.angleLeft,views_[1].fov.angleLeft),right=std::max(views_[0].fov.angleRight,views_[1].fov.angleRight);
-            for(auto& view:views_) { view.fov.angleLeft=left; view.fov.angleRight=right; }
-            if(!matchReported_) {
-                matchReported_=true;
-                Report("XR research matched horizontal field of view left=%.5f right=%.5f up=%.5f down=%.5f",left,right,views_[0].fov.angleUp,views_[0].fov.angleDown);
-            }
         }
         // A pose the runtime reports as tracked centres at once; a valid but untracked one only after
         // UntrackedGrace in focus without tracking, for runtimes that never report it (#e7d536b4).
@@ -372,6 +364,54 @@ bool XrRuntime::StartFrame(uint64_t sequence,FrameMode mode) noexcept {
     } catch(const std::exception& error) { Report("XR pose rejected: %s",error.what()); EndFrame(generation_,false); return false; }
     lastWait_=~0ull; // A later wait is reported again.
     frameRenderable_=true; return true;
+}
+void XrRuntime::ShapeViews(std::array<XrView,2>& views) {
+    for(auto& view:views) {
+        if(!math::Finite(view.pose.position) || !math::ValidFov(view.fov)) throw std::invalid_argument("Invalid XR view");
+        view.pose.orientation=math::Normalize(view.pose.orientation);
+    }
+    if(!fovWritten_) {
+        // Once a session: the eyes' own fields of view, for the launcher's matched-eyes scene width (launcher/EyeFov.vb).
+        // Only the log folder's file; nothing here changes the views.
+        fovWritten_=true;
+        char folder[1024]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_LOG_DIR",folder,sizeof(folder));
+        FILE* file{};
+        if(length && length<sizeof(folder) && !fopen_s(&file,(std::string(folder,length)+"\\eye-fov.txt").c_str(),"w") && file) {
+            for(unsigned eye=0;eye<2;++eye)
+                fprintf(file,"%s=%.6f %.6f %.6f %.6f\n",eye ? "right" : "left",double(views[eye].fov.angleLeft),double(views[eye].fov.angleRight),
+                        double(views[eye].fov.angleUp),double(views[eye].fov.angleDown));
+            fclose(file);
+        }
+    }
+    if(fovWidth_<1.f || fovHeight_<1.f)
+        for(auto& view:views) view.fov=math::CropFov(view.fov,fovWidth_,fovHeight_);
+    if(matchHorizontal_) {
+        const float left=std::min(views[0].fov.angleLeft,views[1].fov.angleLeft),right=std::max(views[0].fov.angleRight,views[1].fov.angleRight);
+        for(auto& view:views) { view.fov.angleLeft=left; view.fov.angleRight=right; }
+        if(!matchReported_) {
+            matchReported_=true;
+            Report("XR matched horizontal field of view left=%.5f right=%.5f up=%.5f down=%.5f",left,right,views[0].fov.angleUp,views[0].fov.angleDown);
+        }
+    }
+}
+bool XrRuntime::LocateViews(XrTime displayTime,std::array<XrView,2>& views) noexcept {
+    if(GetCurrentThreadId()!=ownerThread_ || frameOpen_ || failed_ || exiting_ || !running_ || !centered_ || displayTime<=0) return false;
+    std::array<XrView,2> located{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+    XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO}; locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    locate.displayTime=displayTime; locate.space=space_;
+    XrViewState tracking{XR_TYPE_VIEW_STATE}; uint32_t count{};
+    constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT|XR_VIEW_STATE_POSITION_VALID_BIT;
+    if(!Check(xrLocateViews(session_,&locate,&tracking,2,&count,located.data()),"locate predicted views") || count!=2 || (tracking.viewStateFlags&valid)!=valid) return false;
+    try { ShapeViews(located); } catch(const std::exception& error) { Report("XR predicted pose rejected: %s",error.what()); return false; }
+    views=located; return true;
+}
+XrPosef XrRuntime::RelativePose(const XrPosef& pose) const { return math::RelativePose(reference_,pose); }
+bool XrRuntime::Frame::SetLayerViews(const std::array<XrView,2>& views) noexcept {
+    if(!*this || mode_!=FrameMode::Stereo) return false;
+    for(const auto& view:views) if(!math::Finite(view.pose.position) || !math::ValidFov(view.fov)) return false;
+    owner_->layerViews_=views; owner_->layerViewsSet_=true;
+    return true;
 }
 bool XrRuntime::Acquire(uint64_t generation,unsigned index) noexcept {
     if(!Current(generation) || !frameRenderable_ || frameFailed_ || failed_ || exiting_ || index>=eyes_.size()) return false;
@@ -419,8 +459,9 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     complete&=!eyes_[3].completed || (seatShown_ && mode==FrameMode::Stereo && !video);
     complete&=!eyes_[4].completed || (perfShown_ && mode==FrameMode::Stereo && !video);
     std::array<XrCompositionLayerProjectionView,2> views{{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}}};
+    const auto& layerViews=layerViewsSet_ && mode==FrameMode::Stereo ? layerViews_ : views_;
     for(unsigned i=0;i<2;++i) {
-        views[i].pose=views_[i].pose; views[i].fov=views_[i].fov;
+        views[i].pose=layerViews[i].pose; views[i].fov=layerViews[i].fov;
         views[i].subImage.swapchain=eyes_[i].handle;
         views[i].subImage.imageRect.extent={int32_t(eyes_[i].width),int32_t(eyes_[i].height)};
     }
@@ -491,7 +532,7 @@ bool XrRuntime::EndFrame(uint64_t generation,bool submit,FrameMode mode,float as
     if(eyes_[3].completed) layers[layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&seat);
     if(complete) { end.layerCount=layerCount; end.layers=layers.data(); }
     const bool ended=Check(xrEndFrame(session_,&end),"end frame");
-    frameOpen_=frameRenderable_=seatShown_=perfShown_=false; canRecenter_=false;
+    frameOpen_=frameRenderable_=seatShown_=perfShown_=layerViewsSet_=false; canRecenter_=false;
     if(complete && ended) {
         if(mode==FrameMode::Stereo && !video) ++submitted_;
         else ++screenSubmitted_;
@@ -530,6 +571,10 @@ void XrRuntime::Shutdown() noexcept {
 }
 std::array<uint32_t,4> XrRuntime::EyeDimensions() const noexcept {
     return {eyes_[0].width,eyes_[0].height,eyes_[1].width,eyes_[1].height};
+}
+bool XrRuntime::EyeImageDesc(D3D12_RESOURCE_DESC& desc) const noexcept {
+    if(!d3d12_ || eyes_[0].images12.empty() || !eyes_[0].images12[0].texture) return false;
+    desc=eyes_[0].images12[0].texture->GetDesc(); return true;
 }
 XrRuntime::Frame::Frame(XrRuntime& owner,uint64_t sequence,FrameMode mode) noexcept : mode_(mode) {
     if(owner.StartFrame(sequence,mode)) { owner_=&owner; generation_=owner.generation_; }

@@ -25,6 +25,7 @@ Public Class ProfileValues
     Public Property VrAntiAliasing As String = "cmaa2"
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
+    Public Property FrameGeneration As Boolean
     Public Property VrGraphicsQuality As New Dictionary(Of String, String)
     Public Property VrWindowWidth As Integer = 1920
     Public Property VrWindowHeight As Integer = 1080
@@ -64,7 +65,7 @@ Public Class ProfileValues
             .ModernInterface = value.ModernInterface, .RuntimeMode = value.RuntimeMode, .DiagnosticLogging = value.DiagnosticLogging, .PerformanceDisplay = value.PerformanceDisplay,
             .SkipIntroVideos = value.SkipIntroVideos, .VrStereo = value.VrStereo, .Vr3dCarViews = value.Vr3dCarViews, .Vr3dCinematic = value.Vr3dCinematic,
             .VrSteadyCamera = value.VrSteadyCamera, .CockpitWheel = value.CockpitWheel, .VrRenderScale = value.VrRenderScale, .VrUpscale = value.VrUpscale, .VrFieldOfView = value.VrFieldOfView, .VrHelmetView = value.VrHelmetView,
-            .VrAntiAliasing = value.VrAntiAliasing, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair,
+            .VrAntiAliasing = value.VrAntiAliasing, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair, .FrameGeneration = value.FrameGeneration,
             .VrGraphicsQuality = New Dictionary(Of String, String)(value.VrGraphicsQuality),
             .VrWindowWidth = value.VrWindowWidth, .VrWindowHeight = value.VrWindowHeight, .VrScreenDistanceCm = value.VrScreenDistanceCm, .VrScreenSize = value.VrScreenSize,
             .RecenterKey = value.RecenterKey, .RecenterModifiers = value.RecenterModifiers, .RecenterKeepLevel = value.RecenterKeepLevel,
@@ -85,6 +86,7 @@ Public Class ProfileValues
         result.SkipIntroVideos = SkipIntroVideos : result.VrStereo = VrStereo : result.Vr3dCarViews = Vr3dCarViews : result.Vr3dCinematic = Vr3dCinematic
         result.VrSteadyCamera = VrSteadyCamera : result.CockpitWheel = If(CockpitWheel, "game") : result.VrRenderScale = VrRenderScale : result.VrUpscale = VrUpscale : result.VrFieldOfView = VrFieldOfView : result.VrHelmetView = VrHelmetView
         result.VrAntiAliasing = If(VrAntiAliasing, "cmaa2") : result.LighterReflections = LighterReflections : result.SharedOncePerPair = SharedOncePerPair
+        result.FrameGeneration = FrameGeneration
         result.VrGraphicsQuality = New Dictionary(Of String, String)(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         result.VrWindowWidth = VrWindowWidth : result.VrWindowHeight = VrWindowHeight
         result.VrScreenDistanceCm = VrScreenDistanceCm : result.VrScreenSize = VrScreenSize

@@ -67,15 +67,29 @@ foreach(pass EASU RCAS)
 endforeach()
 add_custom_target(fsr_shaders DEPENDS "${FSR_SHADERS}/fsr_easu_cs.h" "${FSR_SHADERS}/fsr_rcas_cs.h")
 
+# Frame generation's reprojection (frame_reprojection.*): src/frame_reprojection.hlsl, one blob per pass.
+set(REPROJECT_SHADERS "${CMAKE_BINARY_DIR}/reproject")
+file(MAKE_DIRECTORY "${REPROJECT_SHADERS}")
+set(REPROJECT_HEADERS)
+foreach(pass Clear Splat Fill Resolve)
+  string(TOLOWER ${pass} name)
+  add_custom_command(OUTPUT "${REPROJECT_SHADERS}/reproject_${name}_cs.h"
+    COMMAND "${FXC_EXECUTABLE}" /nologo /T cs_5_1 /E ${name} /O3 /Qstrip_debug /WX
+      /Vn g_reproject${pass} /Fh "${REPROJECT_SHADERS}/reproject_${name}_cs.h" "${CMAKE_SOURCE_DIR}/src/frame_reprojection.hlsl"
+    DEPENDS "${CMAKE_SOURCE_DIR}/src/frame_reprojection.hlsl" VERBATIM)
+  list(APPEND REPROJECT_HEADERS "${REPROJECT_SHADERS}/reproject_${name}_cs.h")
+endforeach()
+add_custom_target(reproject_shaders DEPENDS ${REPROJECT_HEADERS})
+
 # The DX12 proxy: dxgi.dll beside F1_2020_dx12.exe. Built into bin/dx12 so that the test programs in bin keep
 # loading the system dxgi.dll.
 add_library(f12020vr_dxgi SHARED src/proxy_dxgi.cpp src/dx12_observer.cpp src/background_play.cpp
   src/screen_vr12.cpp src/d3d12_copy.cpp src/xr_runtime.cpp src/screenshot.cpp src/cockpit_vr.cpp src/game_hooks_x64.asm
   src/video_playback.cpp src/dx12_draw_recorder.cpp src/dx12_frame_map.cpp src/hud_redirect.cpp src/scene_constants.cpp
-  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/cpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/research_threads.cpp src/fsr_upscale.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp
+  src/vr_menu_panel.cpp src/vr_menu_input.cpp src/frame_timing12.cpp src/gpu_usage.cpp src/cpu_usage.cpp src/performance_display.cpp src/steady_camera.cpp src/direct_start.cpp src/direct_start_x64.asm src/research_wheel.cpp src/research_wheel_x64.asm src/research_controllers.cpp src/research_controllers_x64.asm src/research_game_log.cpp src/research_game_log_x64.asm src/cockpit_wheel.cpp src/cockpit_wheel_x64.asm src/rumble.cpp src/eye_time.cpp src/research_threads.cpp src/fsr_upscale.cpp src/wheel_instances.cpp src/last_frame.cpp src/research_last_frame.cpp src/frame_reprojection.cpp
   "${CMAKE_BINARY_DIR}/dxgi/forwarders_x64.asm" "${CMAKE_BINARY_DIR}/dxgi/exports.def")
-target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi" "${FSR_SHADERS}" "${FSR_INCLUDE}")
-add_dependencies(f12020vr_dxgi fsr_shaders)
+target_include_directories(f12020vr_dxgi PRIVATE src "${CMAKE_BINARY_DIR}/dxgi" "${FSR_SHADERS}" "${FSR_INCLUDE}" "${REPROJECT_SHADERS}")
+add_dependencies(f12020vr_dxgi fsr_shaders reproject_shaders)
 target_compile_definitions(f12020vr_dxgi PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)
 target_compile_options(f12020vr_dxgi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 # GDI+ draws only the seat and HUD menu's panel; it loads when the panel is first drawn.
@@ -111,6 +125,7 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   add_unit_test(research_patch_test research_patch_parser)
   add_unit_test(recenter_shortcut_test recenter_shortcut_binding)
   add_unit_test(hud_placement_test hud_placement_settings)
+  add_unit_test(target_shape_test once_per_pair_target_shape)
   add_unit_test(screen_settings_test screen_placement_settings)
   add_unit_test(seat_menu_test seat_menu_channel)
   add_unit_test(xr_math_test xr_pose_projection_math)
@@ -144,6 +159,10 @@ if(F12020VR_BUILD_NATIVE_TESTS)
   target_include_directories(fsr_upscale_test PRIVATE "${FSR_SHADERS}" "${FSR_INCLUDE}")
   add_dependencies(fsr_upscale_test fsr_shaders)
   target_link_libraries(fsr_upscale_test PRIVATE d3d12.lib dxgi.lib dxguid.lib)
+  add_unit_test(frame_reprojection_test frame_reprojection src/frame_reprojection.cpp src/d3d12_copy.cpp)
+  target_include_directories(frame_reprojection_test PRIVATE "${REPROJECT_SHADERS}")
+  add_dependencies(frame_reprojection_test reproject_shaders)
+  target_link_libraries(frame_reprojection_test PRIVATE d3d12.lib dxgi.lib dxguid.lib)
   add_unit_test(rumble_test controller_rumble)
   add_unit_test(xr_runtime_test xr_frame_ownership src/xr_runtime.cpp)
   target_compile_definitions(xr_runtime_test PRIVATE XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12)

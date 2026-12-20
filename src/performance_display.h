@@ -16,7 +16,9 @@ public:
     static constexpr unsigned Width=832,Height=64;
     static constexpr uint32_t Background=0xff181818,Accent=0xff3030df,Text=0xffeeeeee,Dipping=0xff20b0ff;
     // Opaque R8G8B8A8 pixels (0xAABBGGRR); a negative fps, GPU or CPU value shows N/A, a displayHz of 0 leaves the rate out.
-    static std::vector<uint32_t> Pixels(double fps,double displayHz,double gpuPercent,double cpuPercent=-1);
+    // multiplier: frame generation's headset frames per stereo pair ("FPS 45.0x2/90"; amber below 95% of the headset's
+    // rate once multiplied).
+    static std::vector<uint32_t> Pixels(double fps,double displayHz,double gpuPercent,double cpuPercent=-1,unsigned multiplier=1);
     void Submitted(uint64_t milliseconds) { rate_.Frame(milliseconds); }
     double Fps() const { return rate_.Fps(); }
     // The strip for TexturePresenter's Opaque mode, or nullptr.

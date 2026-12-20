@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <string_view>
 
@@ -16,6 +17,8 @@
 // handler runs, and restores every register before entering it (AGENTS.md: whole-program optimisation).
 extern "C" void* f12020vrRealCameraHandler=nullptr;
 extern "C" void f12020vrCameraHandlerThunk();
+extern "C" void* f12020vrRealTaaFill=nullptr;
+extern "C" void f12020vrTaaFillThunk();
 
 namespace f12020vr::cockpit {
 namespace {
@@ -55,6 +58,9 @@ std::atomic<bool> used{},seen{};
 std::atomic<float> sceneAspect{};
 std::atomic<uintptr_t> mainHandler{};
 std::atomic<unsigned> reports{};
+// Frame generation: the main view's game camera for the latest requests (CameraFor), by request id.
+std::mutex cameraMutex;
+std::array<FrameCamera,4> cameras{};
 
 bool surveyOn{}; // research (F12020VR_RESEARCH_CAMERAS=1): the camera survey, activity and still periods
 bool (*videoPlaying)() noexcept{}; // diagnostics: the video observer's state, when the proxy has one
@@ -124,6 +130,38 @@ bool prevOn{};
 FILE* prevFile{};
 std::mutex prevMutex;
 unsigned prevLines{};
+// Research (F12020VR_RESEARCH_TAA_EYES=own, ProJict 7f002fdd, docs/research/each-eye.md "Each eye its own TAA history"):
+// once a frame (128b420) the game copies each camera holder's current camera (+10h) into its previous one (+160h), so in
+// alternate-eye 3D each eye's frame reprojects against the other eye's camera. At the main view's first command of a
+// frame the holder's previous camera is the camera the frame before rendered with, jitter included; it is kept as that
+// eye's. Once this frame's eye is known, that eye's own kept camera goes into +160h: what scene_view_prev and TAA's
+// reprojection are built from. The texture side is in screen_vr12.cpp (TaaHistory).
+bool ownOn{};
+std::atomic<bool> ownFrame{};
+std::mutex ownMutex;
+constexpr size_t CameraBytes=0x150;
+struct OwnCamera { bool valid{}; uint8_t bytes[CameraBytes]{}; };
+OwnCamera ownCameras[2]; // under ownMutex
+uintptr_t ownHolder{};
+int ownLastEye=-1;
+bool ownWritten{};
+std::atomic<unsigned> ownSet{},ownKept{},ownUnreadable{};
+// F12020VR_RESEARCH_TAA_PARITY=hold (as taahistory::ParityHeld): 128b070 flips the frame parity at 25dd28c each frame
+// (eax=[25dd28c]-1 &1 -> 25dd28c, that -1 &1 -> 24222c8, bytes checked at 128b10c); a right-eye frame flips it back.
+bool parityOn{};
+std::atomic<unsigned> parityHeld{};
+constexpr uintptr_t ParityRva=0x25dd28c,ParityOtherRva=0x24222c8,ParityFlipRva=0x128b10c;
+constexpr uint8_t ParityFlipBytes[]={0x8b,0x05,0x7a,0x21,0x35,0x01,0xff,0xc8,0x44,0x88,0x25,0x5e,0x21,0x35,0x01,0x83,0xe0,0x01,0x89,0x05,0x68,0x21,0x35,0x01};
+// Research (F12020VR_RESEARCH_TAA_FILL=1): at each call of the TAA pass's constant fill (1534930), the two camera blocks the
+// pass reads (its +140h and +148h, constructor arguments from the view's +380h; cameraPosDiff is the distance between
+// their translations at +120h) and the main view holder's current and previous camera, into taa-fill.csv. Reads only.
+bool fillOn{};
+FILE* fillFile{};
+std::mutex fillMutex;
+unsigned fillLines{};
+LARGE_INTEGER fillStart{},fillFrequency{};
+constexpr uintptr_t TaaFillRva=0x1534930;
+constexpr uint8_t TaaFillBytes[]={0x48,0x8b,0xc4,0x55,0x53,0x57,0x41,0x57,0x48,0x8d,0xa8,0x88,0xfc,0xff,0xff,0x48,0x81,0xec,0x58,0x04,0x00,0x00};
 constexpr unsigned FlatCar=1,FlatCinematic=2;
 constexpr ULONGLONG PlacedMs=300,SettleMs=250;
 std::atomic<int> lastView{-1},settledView{0},candidateView{0};
@@ -201,6 +239,85 @@ void RecordPrevious(uintptr_t handler,int type,const float* payload,int eye) noe
         for(const float value : previous) fprintf(prevFile,",%.5g",double(value));
         fputc('\n',prevFile);
         if(prevLines%500==0) fflush(prevFile);
+    } catch(...) { }
+}
+
+uintptr_t Holder(uintptr_t handler) noexcept {
+    uintptr_t reference{},holder{};
+    return GuardedCopy(&reference,reinterpret_cast<const void*>(handler+0x10),sizeof(reference)) && reference &&
+           GuardedCopy(&holder,reinterpret_cast<const void*>(reference+8),sizeof(holder)) ? holder : 0;
+}
+
+// The main view's first command of a frame: the holder's previous camera is now the last frame's, that frame's eye's.
+void OwnFrameStart(uintptr_t handler) noexcept {
+    try {
+        std::lock_guard lock(ownMutex);
+        const auto holder=Holder(handler);
+        if(!holder) { ownUnreadable.fetch_add(1,std::memory_order_relaxed); ownLastEye=-1; ownWritten=false; return; }
+        if(holder!=ownHolder) { ownCameras[0].valid=ownCameras[1].valid=false; ownHolder=holder; }
+        else if(ownLastEye==0 || ownLastEye==1) {
+            auto& kept=ownCameras[ownLastEye];
+            kept.valid=GuardedCopy(kept.bytes,reinterpret_cast<const void*>(holder+0x160),CameraBytes);
+            if(kept.valid) ownKept.fetch_add(1,std::memory_order_relaxed);
+        }
+        ownLastEye=-1; ownWritten=false;
+    } catch(...) { }
+}
+
+// This frame renders an eye: once a frame, that eye's own last camera becomes the holder's previous camera. A frame with
+// no eye (the game's camera) leaves the previous camera as the game set it, and keeps no camera for an eye.
+void OwnEye(uintptr_t handler,unsigned eye) noexcept {
+    try {
+        std::lock_guard lock(ownMutex);
+        if(ownWritten || eye>1) return;
+        ownWritten=true; ownLastEye=int(eye);
+        const auto holder=Holder(handler);
+        if(!holder || holder!=ownHolder || !ownCameras[eye].valid) return;
+        if(GuardedCopy(reinterpret_cast<void*>(holder+0x160),ownCameras[eye].bytes,CameraBytes)) ownSet.fetch_add(1,std::memory_order_relaxed);
+        else ownUnreadable.fetch_add(1,std::memory_order_relaxed);
+        if(parityOn && eye==1) {
+            auto* parity=reinterpret_cast<volatile uint32_t*>(imageBase+ParityRva);
+            auto* other=reinterpret_cast<volatile uint32_t*>(imageBase+ParityOtherRva);
+            const uint32_t now=*parity&1u;
+            *parity=1u-now; *other=now;
+            parityHeld.fetch_add(1,std::memory_order_relaxed);
+        }
+    } catch(...) { }
+}
+
+uintptr_t Holder(uintptr_t handler) noexcept;
+void TaaFill(uintptr_t pass) noexcept {
+    if(!fillOn) return;
+    try {
+        std::lock_guard lock(fillMutex);
+        if(!fillFile) {
+            if(fillLines) return;
+            char folder[1024]{};
+            const DWORD length=GetEnvironmentVariableA("F12020VR_LOG_DIR",folder,sizeof(folder));
+            if(!length || length>=sizeof(folder)) { fillLines=1; return; }
+            const std::string path=std::string(folder,length)+"\\taa-fill.csv";
+            if(fopen_s(&fillFile,path.c_str(),"w") || !fillFile) { fillLines=1; return; }
+            fputs("ms,used_eye,pass,a,b,holder,ax,ay,az,bx,by,bz,curx,cury,curz,prevx,prevy,prevz,paused_last\n",fillFile);
+            QueryPerformanceFrequency(&fillFrequency); QueryPerformanceCounter(&fillStart);
+        }
+        if(fillLines>=20000) return;
+        ++fillLines;
+        LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+        uintptr_t a{},b{};
+        float at[3]{},bt[3]{},cur[3]{},prev[3]{},paused{-1.f};
+        // The pass's smoothed "paused" (+168h): what the last call put in the constants' paused (+ACh), unless a cut reset it.
+        GuardedCopy(&paused,reinterpret_cast<const void*>(pass+0x168),sizeof(paused));
+        GuardedCopy(&a,reinterpret_cast<const void*>(pass+0x140),sizeof(a)); GuardedCopy(&b,reinterpret_cast<const void*>(pass+0x148),sizeof(b));
+        if(a) GuardedCopy(at,reinterpret_cast<const void*>(a+0x120),sizeof(at));
+        if(b) GuardedCopy(bt,reinterpret_cast<const void*>(b+0x120),sizeof(bt));
+        const auto handler=mainHandler.load(std::memory_order_acquire);
+        const auto holder=handler ? Holder(handler) : 0;
+        if(holder) { GuardedCopy(cur,reinterpret_cast<const void*>(holder+0x10+0x120),sizeof(cur)); GuardedCopy(prev,reinterpret_cast<const void*>(holder+0x160+0x120),sizeof(prev)); }
+        fprintf(fillFile,"%.3f,%u,%llx,%llx,%llx,%llx,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                1000.0*double(now.QuadPart-fillStart.QuadPart)/double(fillFrequency.QuadPart),usedEye.load(std::memory_order_relaxed),
+                static_cast<unsigned long long>(pass),static_cast<unsigned long long>(a),static_cast<unsigned long long>(b),static_cast<unsigned long long>(holder),
+                at[0],at[1],at[2],bt[0],bt[1],bt[2],cur[0],cur[1],cur[2],prev[0],prev[1],prev[2],double(paused));
+        if(fillLines%500==0) fflush(fillFile);
     } catch(...) { }
 }
 
@@ -429,6 +546,8 @@ bool MainView(uintptr_t handler,int type,const float* payload) noexcept {
 }
 }
 
+extern "C" void f12020vrTaaFill(uintptr_t pass,uintptr_t,uintptr_t,uintptr_t) noexcept { f12020vr::cockpit::TaaFill(pass); }
+
 extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float* payload,uintptr_t returnAddress) noexcept {
     using namespace f12020vr::cockpit;
     try {
@@ -443,6 +562,7 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
             std::lock_guard lock(mainWorldMutex);
             frameKind.store(int(frameSteps.Begin(stepQuery ? stepQuery() : 0u)),std::memory_order_release);
         }
+        if(ownOn && ownFrame.exchange(false,std::memory_order_acq_rel)) OwnFrameStart(handler);
         // The game's own values, before an eye replaces them.
         if(type==SetCamera || type==SetProjection) {
             const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
@@ -464,11 +584,27 @@ extern "C" void f12020vrCameraCommand(uintptr_t handler,const int* command,float
             if(!frameMismatch.exchange(true,std::memory_order_acq_rel)) mismatches.fetch_add(1,std::memory_order_relaxed);
             return;
         }
+        // The game's own camera for this eye, before the pose goes in (frame generation): the world and the depth planes
+        // from whichever of this eye's commands carry them (the near plane changes from frame to frame).
+        {
+            std::lock_guard lock(cameraMutex);
+            auto* slot=&cameras[eye.id%cameras.size()];
+            if(slot->id!=eye.id) { *slot={}; slot->id=eye.id; }
+            if(type==SetCamera || type==SetWorld) {
+                std::memcpy(slot->world,type==SetCamera ? payload+profile->cameraWorld : payload,sizeof(slot->world)); slot->haveWorld=true;
+            }
+            if(type==SetCamera || type==SetProjection) {
+                const float* p=type==SetCamera ? payload+profile->cameraParameters : payload;
+                slot->nearPlane=p[0x2c/4]; slot->farPlane=p[0x30/4];
+            }
+        }
         bool applied=true;
         if(type==SetCamera) applied=f12020vr::eyecamera::ApplyFov(payload+profile->cameraParameters,eye.fov) &&
                                     f12020vr::eyecamera::ApplyPose(payload+profile->cameraWorld,eye.pose);
         else if(type==SetProjection) applied=f12020vr::eyecamera::ApplyFov(payload,eye.fov);
         else applied=f12020vr::eyecamera::ApplyPose(payload,eye.pose);
+        // Before the probe, so prev-camera.csv shows the previous camera this frame's eye was given.
+        if(applied && ownOn) OwnEye(handler,eye.eye);
         RecordPrevious(handler,type,payload,applied ? int(eye.eye) : -1);
         if(applied) {
             usedId.store(eye.id,std::memory_order_relaxed); usedEye.store(eye.eye,std::memory_order_relaxed);
@@ -493,6 +629,12 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
         surveyOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERAS",research,8)==1 && research[0]==L'1';
         shakeOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_CAMERA_SHAKE",research,8)==1 && research[0]==L'1';
         prevOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_PREV_CAMERA",research,8)==1 && research[0]==L'1';
+        wchar_t taaEyes[16]{};
+        ownOn=GetEnvironmentVariableW(L"F12020VR_RESEARCH_TAA_EYES",taaEyes,16)==3 && !std::wcscmp(taaEyes,L"own");
+        if(ownOn && log) log("XR research TAA eyes own: each eye's frame gets its own previous camera");
+        fillOn=executable==Executable::Dx12 && GetEnvironmentVariableW(L"F12020VR_RESEARCH_TAA_FILL",research,8)==1 && research[0]==L'1';
+        // As taahistory::ParityHeld (last_frame.cpp, not in the DX11 builds).
+        parityOn=ownOn && executable==Executable::Dx12 && GetEnvironmentVariableW(L"F12020VR_RESEARCH_TAA_PARITY",research,8)==4 && !std::wcscmp(research,L"hold");
         // Graphics > 3D (F12020VR_FLAT_VIEWS="car,cinematic", DIRT3VR's list): the parts the player keeps on the flat screen.
         char flat[64]{};
         const DWORD flatLength=GetEnvironmentVariableA("F12020VR_FLAT_VIEWS",flat,sizeof(flat));
@@ -520,6 +662,17 @@ bool Install(Executable executable,Logger log,CameraObserver cameraObserver) noe
         if(!installed) profile=nullptr;
         if(log) log("XR stereo camera hook %s at 0x%llx create=%d enable=%d observer=%u",selected.name,static_cast<unsigned long long>(selected.handlerRva),
                     created,enabled,unsigned(cameraObserver!=nullptr));
+        if(parityOn) {
+            parityOn=!std::memcmp(reinterpret_cast<const void*>(imageBase+ParityFlipRva),ParityFlipBytes,sizeof(ParityFlipBytes));
+            if(log) log("XR research TAA parity hold: right-eye frames keep the left frame's parity, bytes=%u",unsigned(parityOn));
+        }
+        if(installed && fillOn) {
+            auto* fill=reinterpret_cast<uint8_t*>(imageBase+TaaFillRva);
+            const bool match=!std::memcmp(fill,TaaFillBytes,sizeof(TaaFillBytes));
+            const auto made=match ? MH_CreateHook(fill,reinterpret_cast<void*>(&f12020vrTaaFillThunk),&f12020vrRealTaaFill) : MH_UNKNOWN;
+            const auto on=made==MH_OK ? MH_EnableHook(fill) : made;
+            if(log) log("XR research TAA fill probe at 0x%llx bytes=%u create=%d enable=%d",static_cast<unsigned long long>(TaaFillRva),unsigned(match),made,on);
+        }
     });
     return installed;
 }
@@ -533,9 +686,18 @@ void Publish(const EyeRequest& value) noexcept {
 
 void Withdraw() noexcept { requestActive.store(false,std::memory_order_release); }
 
+bool CameraFor(uint64_t id,FrameCamera& camera) noexcept {
+    try {
+        std::lock_guard lock(cameraMutex);
+        const auto& slot=cameras[id%cameras.size()];
+        if(!id || slot.id!=id || !slot.haveWorld || !(slot.nearPlane>0.f) || !(slot.farPlane>slot.nearPlane)) return false;
+        camera=slot; return true;
+    } catch(...) { return false; }
+}
+
 bool TakeUsed(uint64_t& id,unsigned& eye) noexcept {
     // Once per Present: the main view's next commands belong to the next frame.
-    frameStart.store(true,std::memory_order_release); frameWorld.store(true,std::memory_order_release);
+    frameStart.store(true,std::memory_order_release); frameWorld.store(true,std::memory_order_release); ownFrame.store(true,std::memory_order_release);
     const bool mismatch=frameMismatch.exchange(false,std::memory_order_acq_rel);
     if(!used.exchange(false,std::memory_order_acq_rel) || mismatch) return false;
     id=usedId.load(std::memory_order_relaxed); eye=usedEye.load(std::memory_order_relaxed);
@@ -560,4 +722,9 @@ bool TakeSeen() noexcept { return seen.exchange(false,std::memory_order_acq_rel)
 void SetVideoQuery(bool (*playing)() noexcept) noexcept { videoPlaying=playing; }
 
 void SetSceneAspect(float aspect) noexcept { if(std::isfinite(aspect) && aspect>0.f) sceneAspect.store(aspect); }
+
+OwnPreviousCounts TakeOwnPrevious() noexcept {
+    return {ownSet.exchange(0,std::memory_order_relaxed),ownKept.exchange(0,std::memory_order_relaxed),ownUnreadable.exchange(0,std::memory_order_relaxed),
+            parityHeld.exchange(0,std::memory_order_relaxed)};
+}
 }

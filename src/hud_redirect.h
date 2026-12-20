@@ -12,6 +12,15 @@
 // alpha (one, inverse source alpha), so the target holds premultiplied colour with its true coverage.
 namespace f12020vr::hudredirect {
 using Logger=void (*)(const char*,...);
+// A render target of the view's own (once per pair never skips it): the back buffer's shape, from its size down to 1/64
+// of it, within a pixel's rounding per axis. That covers the back buffer's halvings and an upscaler's smaller render
+// sizes (DLSS Quality renders 3392x2656 at 2261x1770); the mirrors' 512x512 and 1024x384 and square maps aren't.
+constexpr bool SameShape(uint64_t width,uint32_t height,uint32_t backWidth,uint32_t backHeight) noexcept {
+    if(!backWidth || !backHeight || width>backWidth+1ull || height>backHeight+1u) return false;
+    if(width+1ull<(backWidth>>6) || height+1u<(backHeight>>6) || !width || !height) return false;
+    const long long cross=static_cast<long long>(width)*backHeight-static_cast<long long>(height)*backWidth;
+    return (cross<0 ? -cross : cross)<=static_cast<long long>(backWidth)+backHeight;
+}
 // When the game's swapchain is attached. Hooks pipeline and render-target-view creation and the command lists'
 // OMSetRenderTargets and SetPipelineState; nothing changes while no target is set.
 // With F12020VR_SHARED_ONCE_PER_PAIR=1 it also classifies every command list by the render targets it binds and may
@@ -23,7 +32,7 @@ void RefreshBackBuffers(IDXGISwapChain* chain) noexcept;
 // next recorded frame on, or a null handle to leave the back buffer alone (menus and the virtual screen keep their UI).
 void SetTarget(D3D12_CPU_DESCRIPTOR_HANDLE target) noexcept;
 // Graphics > Performance "shared work once per stereo pair" (F12020VR_SHARED_ONCE_PER_PAIR=1): command lists that bind
-// only shared colour targets (mirrors, the reflection cube: anything but the back buffer's size and its halvings) are
+// only shared colour targets (mirrors, the reflection cube: anything without the back buffer's shape, SameShape) are
 // left out of the game queue's submissions while skip is set, so that frame reuses the other eye's mirrors and
 // reflections. Shadow maps (square depth-only binds of 1024 and up) always render: their cascades follow each frame's
 // camera.

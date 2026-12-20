@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Frame generation 2x** (**Graphics → Performance → Frame generation 2x**, experimental, off by default): F1 2020
+  renders at half the headset's rate and every other headset frame is made by the mod from the last one, moved to where
+  your head and the car are by then. The game gets twice the time for each frame, and the strip shows `45/90 x2`. The
+  cockpit and the car stay steady while the track moves on; clouds, mirrors and the car's shadow on the road update at
+  half the rate. It costs about 0.5 ms of GPU time for each generated frame on an RTX 4080 SUPER.
+- **DLSS in 3D** (**Graphics → Anti-aliasing in 3D → DLSS**, NVIDIA RTX cards, experimental): smooths edges over time,
+  so fences and posts no longer crawl as you move, at about the cost of CMAA2. The picture is softer and fast-passing
+  trees can smear. Both eyes render the same, wider field of view for it; the first DLSS session learns your
+  headset's, so that one is a little softer.
+
 ## 0.0.4 (Experimental)
 
 - **CPU in the headset's performance strip** (**Settings → Diagnostics → FPS, GPU + CPU usage**): next to FPS and GPU,

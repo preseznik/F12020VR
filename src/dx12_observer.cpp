@@ -348,8 +348,9 @@ void Attach(IDXGISwapChain* chain,IUnknown* device) {
             else if(state.lastFrame) researchlastframe::Install(d3d12.Get(),queue.Get(),chain,Log);
             else if(state.vr && cockpit::Requested()) {
                 hudredirect::Install(d3d12.Get(),queue.Get(),chain,Log);
-                // The video walls' picture, the same for both eyes of a pair (last_frame.h); not for one-frame stereo.
-                if(lastframe::Requested() && !hudredirect::ReplayRequested()) lastframe::Install(d3d12.Get(),Log);
+                // The video walls' picture, the same for both eyes of a pair (last_frame.h), and frame generation's depth
+                // (eyedepth); not for one-frame stereo.
+                if((lastframe::Requested() || eyedepth::Requested() || taahistory::Requested()) && !hudredirect::ReplayRequested()) lastframe::Install(d3d12.Get(),Log);
             }
         }
     }

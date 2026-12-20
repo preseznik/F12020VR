@@ -10,6 +10,8 @@
 #include "video_playback.h"
 #include "d3d12_copy.h"
 #include "eye_time.h"
+#include "frame_motion.h"
+#include "frame_reprojection.h"
 #include "frame_timing12.h"
 #include "fsr_upscale.h"
 #include "headset_resolution.h"
@@ -31,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -76,7 +79,42 @@ struct ScreenState {
     // Stereo: one headset frame per pair of game frames, left eye first.
     bool stereo{};
     std::optional<XrRuntime::Frame> pair;
+    // The views the pair being rendered uses: its eyes' poses for the game's camera (PublishEye) and, with frame
+    // generation, its stereo layer's views when it is submitted.
+    std::array<XrView,2> renderViews{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
     unsigned expectEye{};
+    // Frame generation (F12020VR_FRAME_GENERATION=2x from the launcher; docs/research/frame-generation.md): one headset
+    // frame per game frame, so the game renders half the headset's rate. The left eye's Present submits a frame
+    // generated from the pairs before; the right eye's submits the real pair, whose eyes wait in a slot of their own until
+    // then. Slots hold the pair being rendered, the one before and the one before that (the generator's history).
+    struct Generation {
+        bool requested{},open{}; // open: a pair is being rendered (its left eye was asked for)
+        struct Slot {
+            std::array<ComPtr<ID3D12Resource>,2> eyes; // typeless storage of the eye images' family, in RENDER_TARGET
+            // Each eye's G-buffer depth (its depth plane, in NON_PIXEL_SHADER_RESOURCE) and the game's camera it rendered
+            // with (cockpit::CameraFor), when both were found.
+            std::array<ComPtr<ID3D12Resource>,2> depth;
+            std::array<cockpit::FrameCamera,2> cameras{};
+            std::array<bool,2> haveDepth{},haveCamera{};
+            std::array<XrView,2> views{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+            XrTime displayTime{}; // the real frame's
+            UINT renderWidth{},renderHeight{}; // the game's picture before any upscale: the depth's extent
+            uint64_t pair{};
+            bool complete{};
+        };
+        std::array<Slot,3> slots;
+        unsigned slot{}; // the pair being rendered goes here
+        uint64_t generated{},skipped{},failures{},depthMissing{},cameraMissing{},reprojected{};
+        unsigned reports{};
+        uint64_t depthSequence{}; // eyedepth's copies when the last eye's depth was held
+        D3D12Readback depthCapture; // lab: the left eye's depth with each capture
+        bool depthCaptured{};
+        // The generator: depth reprojection (frame_reprojection.h), or the last pair repeated where it can't run (no depth
+        // or camera for an eye) and when F12020VR_RESEARCH_FRAMEGEN_REPEAT=1 asks for it, to compare.
+        bool reproject{};
+        FrameReprojection reprojection;
+        std::array<D3D12Readback,2> generatedCapture; // lab: the generated left eye and its source, with each capture
+    } gen;
     unsigned sharedSkipEye{}; // Graphics > Performance: the eye whose frame leaves the shared work out this pair
     // Graphics > Resolution: the share of each eye's field of view kept, in percent (helmet view: only the height). The
     // launcher renders the game that much smaller; the eyes' views are cropped to match (XrRuntime::CropFieldOfView).
@@ -119,6 +157,14 @@ struct ScreenState {
     ComPtr<ID3D12Resource> wallPicture;
     ID3D12Resource* wallSource{};
     unsigned wallReports{};
+    // Research (F12020VR_RESEARCH_TAA_EYES=own, last_frame.h taahistory): each eye's last TAA output, kept after its frame
+    // and put back where the next frame of that eye reads its history. taaKept: which eye's is current.
+    bool taaOwn{};
+    std::array<ComPtr<ID3D12Resource>,2> taaHistory;
+    std::array<bool,2> taaKept{};
+    ID3D12Resource* taaSource[2]{};
+    uint64_t taaSwaps{},taaMissing{},taaFailed{},taaLastWrites{};
+    unsigned taaReports{},taaWrittenBy[2][2]{};
     // The HUD panel (stereo): the game's HUD pass draws into hudTarget (hud_redirect.h) while 3D shows; the right eye
     // of each pair copies it into the overlay image. Replaced targets stay alive: frames recorded against them may
     // still be on the GPU.
@@ -187,13 +233,20 @@ void Stop(ScreenState& state,const char* reason) noexcept {
     state.hudRedirected=false;
     cockpit::Withdraw(); state.pair.reset();
     state.copier.Reset(); // Waits for the copies before their images go away.
+    state.gen.open=false; state.gen.slots={}; state.gen.reprojection.Reset();
     state.upscale.Reset();
     state.mirror.Reset(); state.wallPicture.Reset(); state.wallKept=false;
+    state.taaHistory={}; state.taaKept={};
     state.capture={}; state.captureRight={}; state.pairCapture=false; state.runCaptures.clear(); state.runPairs.clear(); state.runLeft=0;
     state.xr.Shutdown(); state.device.Reset(); state.queue.Reset();
 }
 
 int ResearchTaaEyes();
+// Graphics > Anti-aliasing in 3D, TAA or DLSS: both eyes render the union of their horizontal fields of view.
+bool MatchedEyesRequested() {
+    wchar_t value[4]{};
+    return GetEnvironmentVariableW(L"F12020VR_MATCHED_EYES",value,4)==1 && value[0]==L'1';
+}
 
 // The launcher's FSR request: F12020VR_FSR=<width>x<height> (the eye images' size, at most the runtime's limit) and
 // F12020VR_RESEARCH_FSR_SHARPNESS (0-2 stops below the sharpest; AMD's 0.2 when unset). Anything else leaves FSR off.
@@ -243,7 +296,9 @@ bool Open(ScreenState& state,const D3D12_RESOURCE_DESC& back) {
     }
     // The 3D eyes' field of view, cropped as the launcher cropped the game's size (the virtual screen is never cropped).
     if(state.stereo && !state.xr.CropFieldOfView(float(state.fovWidth)/100.f,float(state.fovHeight)/100.f)) { Stop(state,"field-of-view"); return false; }
-    if(state.stereo && ResearchTaaEyes()==3) state.xr.MatchHorizontalFov();
+    // Matched eyes: TAA or DLSS in 3D (the launcher's F12020VR_MATCHED_EYES=1, docs/research/foveated-rendering.md), or
+    // the lab's F12020VR_RESEARCH_TAA_EYES=matched.
+    if(state.stereo && (ResearchTaaEyes()==3 || MatchedEyesRequested())) state.xr.MatchHorizontalFov();
     if(state.stereo && (state.hudTarget.width!=UINT(back.Width) || state.hudTarget.height!=back.Height)) {
         hudredirect::SetTarget({}); state.hudRedirected=false;
         if(state.hudTarget.texture) state.retiredHud.push_back(state.hudTarget);
@@ -269,8 +324,9 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         if(++state.restarts>MaxRestarts) { Stop(state,"back-buffer-grew"); return false; }
         if(auto log=logger.load()) log("XR screen reopens for a back buffer of %llux%u (images %ux%u)",
                                       static_cast<unsigned long long>(back.Width),back.Height,state.imageWidth,state.imageHeight);
-        cockpit::Withdraw(); state.pair.reset();
+        cockpit::Withdraw(); state.pair.reset(); state.gen.open=false;
         if(!state.copier.WaitIdle()) { Stop(state,"copy-timeout"); return false; }
+        state.gen.slots={}; state.gen.reprojection.Reset();
         state.xr.Shutdown();
         return Open(state,back);
     }
@@ -327,6 +383,7 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
     state.stereo=cockpit::Requested();
     state.oneFrame=state.stereo && hudredirect::ReplayRequested();
     state.walls=state.stereo && !state.oneFrame && lastframe::Requested();
+    state.taaOwn=state.stereo && !state.oneFrame && taahistory::Requested();
     if(state.oneFrame) RuntimeLog("XR stereo on: each game frame renders the left eye and replays its view for the right eye (one-frame stereo, lab)");
     else if(state.stereo) {
         RuntimeLog("XR stereo on: the main view renders one eye per game frame; other screens use the virtual screen");
@@ -336,6 +393,21 @@ bool Prepare(ScreenState& state,ID3D12CommandQueue* queue,const D3D12_RESOURCE_D
         const DWORD length=GetEnvironmentVariableA("F12020VR_SCENE",scene,sizeof(scene));
         if(auto log=logger.load()) log("XR stereo eye resolution requested=%s back_buffer=%llux%u",length && length<sizeof(scene) ? scene : "unset",
                                       static_cast<unsigned long long>(back.Width),back.Height);
+    }
+    if(state.stereo && !state.oneFrame) {
+        // Graphics > Performance > Frame generation (F12020VR_FRAME_GENERATION=2x|off).
+        char text[16]{};
+        const DWORD length=GetEnvironmentVariableA("F12020VR_FRAME_GENERATION",text,sizeof(text));
+        const std::string_view value(text,length<sizeof(text) ? length : 0);
+        state.gen.requested=value=="2x";
+        if(length && !state.gen.requested && value!="off") RuntimeLog("XR frame generation setting rejected; it stays off");
+        if(state.gen.requested) {
+            state.gen.reproject=!screen::Flag(L"F12020VR_RESEARCH_FRAMEGEN_REPEAT");
+            RuntimeLog(state.gen.reproject ?
+                       "XR frame generation 2x: one headset frame per game frame, the game at half the headset's rate; the frame between pairs is the last pair reprojected with its depth" :
+                       "XR frame generation 2x: one headset frame per game frame, the game at half the headset's rate; the frame between pairs repeats the last pair (research)");
+            if(state.captureRun>1) { state.captureRun=1; RuntimeLog("XR capture runs are off with frame generation: single captures only"); }
+        }
     }
     if(state.stereo) {
         // An invalid crop stops VR: the launcher already rendered the game smaller, so an uncropped view would stretch.
@@ -388,6 +460,15 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
             steps.whole,steps.held,steps.plain,frames.whole,frames.held,frames.unknown,frames.mismatches,frames.wholeSeen,frames.heldSeen,frames.differed,
             double(frames.wholeMoved)*1000.0,double(frames.heldMoved)*1000.0);
     }
+    if(log && state.taaOwn) {
+        // Research (F12020VR_RESEARCH_TAA_EYES=own): history swaps, and which texture each eye's frames wrote (the first one
+        // seen is "a").
+        const auto cameras=cockpit::TakeOwnPrevious();
+        log("XR TAA eyes own swaps=%llu missing=%llu failed=%llu left_wrote a=%u b=%u right_wrote a=%u b=%u previous_camera set=%u kept=%u unreadable=%u parity_held=%u",
+            static_cast<unsigned long long>(state.taaSwaps),static_cast<unsigned long long>(state.taaMissing),static_cast<unsigned long long>(state.taaFailed),
+            state.taaWrittenBy[0][0],state.taaWrittenBy[0][1],state.taaWrittenBy[1][0],state.taaWrittenBy[1][1],cameras.set,cameras.kept,cameras.unreadable,cameras.parityHeld);
+        state.taaSwaps=state.taaMissing=state.taaFailed=0; std::memset(state.taaWrittenBy,0,sizeof(state.taaWrittenBy));
+    }
     if(log && state.oneFrame) {
         auto& r=state.replay;
         const auto tracked=sceneconstants::TakeCounts();
@@ -405,7 +486,9 @@ void TimingFrame(ScreenState& state,const LARGE_INTEGER& start,const LARGE_INTEG
 }
 
 void TimingWait(ScreenState& state,const LARGE_INTEGER& start) noexcept {
-    frametiming12::Wait(start.QuadPart,state.xr.DisplayPeriod());
+    // The summary's frame is a stereo pair: with frame generation a pair spans two headset frames, so its target is half
+    // the headset's rate (both headset frames' waits add to the pair's blocked time).
+    frametiming12::Wait(start.QuadPart,state.xr.DisplayPeriod()*(state.gen.requested ? 2 : 1));
     if(!state.diagnostics || !state.timing.frequency.QuadPart) return;
     LARGE_INTEGER end{}; QueryPerformanceCounter(&end);
     const double waited=Milliseconds(state,start,end);
@@ -467,12 +550,13 @@ void SaveCapture(ScreenState& state,D3D12Readback& readback,const wchar_t* name,
 
 // The eye's pose for the game's camera: tracked, relative to the recentered reference, plus the seat offset (metres:
 // x right, y up, z back, in the reference's axes, which the recenter lines up with the car).
-XrPosef EyePose(const ScreenState& state,unsigned eye) {
-    auto pose=state.pair->RelativeEyePose(eye);
+XrPosef EyePose(const ScreenState& state,const XrPosef& tracked) {
+    auto pose=state.xr.RelativePose(tracked);
     const auto& seat=state.menu.CurrentSeat();
     pose.position.x+=float(seat.right)/1000.f; pose.position.y+=float(seat.up)/1000.f; pose.position.z-=float(seat.forward)/1000.f;
     return pose;
 }
+XrPosef EyePose(const ScreenState& state,unsigned eye) { return EyePose(state,state.renderViews[eye].pose); }
 
 // One-frame stereo, as the game submits a frame (before the GPU runs it): the left eye's g_scene get the right eye's
 // last view as their previous view, since the history buffers they read (SSAO, reflections, fog, the depth the
@@ -517,6 +601,7 @@ int ResearchTaaEyes() {
             if(!wcscmp(value,L"mono")) return 1;
             if(!wcscmp(value,L"symmetric")) return 2;
             if(!wcscmp(value,L"matched")) return 3;
+            if(!wcscmp(value,L"own")) return 4;
         }
         return 0;
     }();
@@ -524,7 +609,7 @@ int ResearchTaaEyes() {
 }
 
 void PublishEye(ScreenState& state,unsigned eye) {
-    const auto& views=state.pair->Views();
+    const auto& views=state.renderViews;
     cockpit::EyeRequest request;
     request.id=++state.nextId; request.eye=eye;
     request.pose=EyePose(state,eye); request.fov=views[eye].fov;
@@ -537,7 +622,7 @@ void PublishEye(ScreenState& state,unsigned eye) {
     static bool taaEyesLogged{};
     if(taaEyes && !taaEyesLogged) {
         taaEyesLogged=true;
-        if(auto log=logger.load()) log("XR research TAA eyes=%s",taaEyes==1 ? "mono" : taaEyes==2 ? "symmetric" : "matched");
+        if(auto log=logger.load()) log("XR research TAA eyes=%s",taaEyes==1 ? "mono" : taaEyes==2 ? "symmetric" : taaEyes==3 ? "matched" : "own");
     }
     if(state.oneFrame && eye==0) {
         auto& shared=Submitted();
@@ -656,7 +741,7 @@ bool PerfFrame(ScreenState& state) {
     if(redraw) {
         const XrDuration period=state.xr.DisplayPeriod();
         const double fps=state.perfRate.Fps(),displayHz=period>0 ? 1e9/double(period) : 0.,gpu=frametiming12::GpuPercent(),cpu=frametiming12::CpuPercent();
-        const auto pixels=PerformanceStrip::Pixels(fps,displayHz,gpu,cpu);
+        const auto pixels=PerformanceStrip::Pixels(fps,displayHz,gpu,cpu,state.gen.requested ? 2u : 1u);
         state.perfPixels.resize(pixels.size()*4);
         for(size_t i=0;i<pixels.size();++i) {
             const uint32_t rgba=pixels[i]; auto* bgra=state.perfPixels.data()+i*4;
@@ -790,6 +875,135 @@ void WallPicture(ScreenState& state,bool keep) {
     state.wallKept=state.copier.Whole(state.wallPicture.Get(),D3D12_RESOURCE_STATE_COMMON,texture.Get(),textureState);
 }
 
+// Research (F12020VR_RESEARCH_TAA_EYES=own): each eye its own TAA history. After an eye's frame its TAA output (the
+// texture the frame wrote) is kept in that eye's history texture, and the other eye's kept output goes into it: the
+// next frame, the other eye's, reads it as its history and writes the other texture. The camera side (each eye's own
+// previous camera) is in cockpit_vr.cpp. eye -1: a frame that was not an eye of a pair, so neither history continues.
+void TaaHistory(ScreenState& state,int eye) {
+    if(!state.taaOwn) return;
+    auto log=logger.load();
+    if(eye<0 || eye>1) { state.taaKept={}; return; }
+    ComPtr<ID3D12Resource> written,other;
+    D3D12_RESOURCE_STATES writtenState{},otherState{};
+    uint64_t writes{};
+    if(!taahistory::Current(written,writtenState,other,otherState,writes)) { state.taaKept={}; ++state.taaMissing; return; }
+    // Diagnostics: which texture each eye's frame wrote (the ping-pong should follow the eyes), and whether it wrote at all.
+    const bool fresh=writes!=state.taaLastWrites;
+    state.taaLastWrites=writes;
+    ++state.taaWrittenBy[eye][written.Get()==state.taaSource[1] ? 1 : 0];
+    if(!fresh) { state.taaKept={}; ++state.taaMissing; return; } // no TAA this frame
+    const auto desc=written->GetDesc();
+    for(unsigned i=0;i<2;++i) {
+        auto& history=state.taaHistory[i];
+        if(history) {
+            const auto have=history->GetDesc();
+            if(have.Width!=desc.Width || have.Height!=desc.Height || have.Format!=desc.Format) { history.Reset(); state.taaKept[i]=false; }
+        }
+        if(history) continue;
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto copy=desc; copy.Flags=D3D12_RESOURCE_FLAG_NONE;
+        if(FAILED(state.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&copy,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&history)))) {
+            history.Reset(); state.taaKept={}; ++state.taaFailed; return;
+        }
+        history->SetName(i ? L"F12020VR TAA history right" : L"F12020VR TAA history left");
+    }
+    if(written.Get()!=state.taaSource[0] && written.Get()!=state.taaSource[1]) {
+        // The textures (re)appeared: name them in the order seen.
+        state.taaSource[0]=written.Get(); state.taaSource[1]=other.Get();
+        if(log && state.taaReports++<8)
+            log("XR TAA eyes own: history %llux%u format=%u, eye %d wrote %p (state 0x%x), other %p (state 0x%x)",static_cast<unsigned long long>(desc.Width),desc.Height,
+                unsigned(desc.Format),eye,static_cast<void*>(written.Get()),unsigned(writtenState),static_cast<void*>(other.Get()),unsigned(otherState));
+    }
+    state.taaKept[eye]=state.copier.Whole(state.taaHistory[eye].Get(),D3D12_RESOURCE_STATE_COMMON,written.Get(),writtenState);
+    if(!state.taaKept[eye]) ++state.taaFailed;
+    const unsigned next=1u-unsigned(eye);
+    // The next frame reads the texture this one did not write, unless the parity flips between them (it then reads this
+    // one's): with the parity held, a pair's right frame keeps the left one's.
+    const bool same=eye==0 && taahistory::ParityHeld();
+    auto* target=same ? other.Get() : written.Get();
+    const auto targetState=same ? otherState : writtenState;
+    if(state.taaKept[next]) {
+        if(state.copier.Whole(target,targetState,state.taaHistory[next].Get(),D3D12_RESOURCE_STATE_COMMON)) ++state.taaSwaps;
+        else { ++state.taaFailed; state.taaKept[next]=false; }
+    }
+}
+
+// After both eye images of a stereo headset frame are complete: the seat menu's panel, the FPS strip and the HUD panel,
+// then the frame's submission. The frame (state.pair) is over either way.
+enum class Outcome { Submitted, Dropped, Stopped };
+Outcome SubmitStereo(ScreenState& state,UINT width,UINT height) {
+    auto log=logger.load();
+    if(!MenuFrame(state)) { Stop(state,"menu-panel-incomplete"); return Outcome::Stopped; }
+    if(state.perfDisplay && !PerfFrame(state)) {
+        // The strip is a diagnostic: this headset frame is dropped and 3D goes on without it.
+        state.perfDisplay=false; state.pair.reset();
+        if(log) log("XR FPS / GPU strip failed: the headset goes on without it");
+        return Outcome::Dropped;
+    }
+    bool submitted{};
+    if(state.hudRedirected && state.hudTarget.texture) {
+        // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
+        state.hudUsed=true;
+        auto overlay=state.pair->AcquireOverlay();
+        auto* panel=overlay.Resource12();
+        const bool capture=state.pairCapture && state.captureRun<=1 && panel && state.hudCapture.Prepare(state.device.Get(),panel,width,height);
+        if(!panel || overlay.Width()!=width || overlay.Height()!=height ||
+           !state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,panel,width,height,capture ? &state.hudCapture : nullptr) || !overlay.Complete()) {
+            Stop(state,"hud-panel-incomplete"); return Outcome::Stopped;
+        }
+        unsigned opaque{};
+        if(state.copier.TakeCoverage(opaque)) {
+            if(opaque>=4) { ++state.coveredRun; state.clearRun=0; } else if(opaque<=1) { ++state.clearRun; state.coveredRun=0; }
+            const bool covered=state.uiCovered ? state.clearRun<6 : state.coveredRun>=3;
+            if(covered!=state.uiCovered && log)
+                log("XR UI %s (opaque points %u of %u)",covered ? "covers the view: the HUD panel comes in front of you" : "no longer covers the view: the HUD panel goes back to its place",
+                    opaque,D3D12QueueCopy::ProbePoints);
+            state.uiCovered=covered;
+        }
+        if(state.uiCovered) {
+            const auto& placement=state.settings.placement;
+            submitted=state.pair->SubmitOverlay(float(width)/float(height),placement.distance,placement.width,true,0.f,0.f);
+        } else {
+            submitted=state.pair->SubmitOverlay(float(width)/float(height),state.hud.distance,state.hud.Width(),state.hud.follow,state.hud.RightMetres(),state.hud.UpMetres());
+        }
+        if(capture && submitted) SaveCapture(state,state.hudCapture,L"hud",state.pairs+1);
+    } else {
+        submitted=state.pair->Submit();
+    }
+    state.pair.reset();
+    if(!submitted) { Stop(state,"stereo-pair-incomplete"); return Outcome::Stopped; }
+    return Outcome::Submitted;
+}
+
+// A real stereo pair reached the headset: the counts, the FPS strip's rate and the lab captures taken with its eyes.
+void PairSubmitted(ScreenState& state) {
+    auto log=logger.load();
+    ++state.pairs;
+    frametiming12::Submitted(true);
+    if(state.perfDisplay) state.perfRate.Frame(GetTickCount64());
+    if(log && state.pairs==1)
+        log("XR performance summary GPU load from %s",frametiming12::DriverLoad() ? "the NVIDIA driver (NVML) and the Windows counters" : "the Windows counters");
+    if(log && (state.pairs<=3 || state.pairs%300==0))
+        log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
+            static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
+    if(state.pairCapture && state.captureRun>1) {
+        state.pairCapture=false;
+        state.runPairs.push_back(state.pairs);
+        if(--state.runLeft==0) {
+            ++state.captures;
+            if(log) log("XR capture run pairs=%llu-%llu dropped_during=%llu",static_cast<unsigned long long>(state.runPairs.front()),
+                        static_cast<unsigned long long>(state.runPairs.back()),static_cast<unsigned long long>(state.dropped-state.runDropped));
+            for(size_t i=0;i<state.runPairs.size();++i) {
+                SaveCapture(state,state.runCaptures[2*i],L"left",state.runPairs[i]);
+                SaveCapture(state,state.runCaptures[2*i+1],L"right",state.runPairs[i]);
+            }
+        }
+    } else if(state.pairCapture) {
+        ++state.captures; state.pairCapture=false;
+        SaveCapture(state,state.capture,L"left",state.pairs); SaveCapture(state,state.captureRight,L"right",state.pairs);
+    }
+}
+
 // One stereo Present (screen_vr.cpp's StereoPresent with a copy). The image just rendered belongs to the eye the main
 // view's camera used; it goes to that eye's image when it is the eye this pair expects. After the right eye the pair
 // is submitted with the poses the game rendered, and the next pair begins (waiting for the headset's frame),
@@ -828,6 +1042,7 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                !state.copier.Copy(back,resource,width,height,readback,state.mirror.Get(),mirrorCopy,Upscale(state)) || !image.Complete()) {
                 Stop(state,"stereo-eye-incomplete"); return true;
             }
+            TaaHistory(state,int(eye));
             if(eye==0 && !state.oneFrame) { WallPicture(state,false); PublishEye(state,1); return true; }
             WallPicture(state,true);
             if(eye==0 && !ReplayRightEye(state,back,width,height)) {
@@ -837,72 +1052,13 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
                 if(state.replay.consecutiveFailures>=90) { Stop(state,"replay-failed"); return true; }
                 return true;
             }
-            if(!MenuFrame(state)) { Stop(state,"menu-panel-incomplete"); return true; }
-            if(state.perfDisplay && !PerfFrame(state)) {
-                // The strip is a diagnostic: this headset frame is dropped and 3D goes on without it.
-                state.perfDisplay=false; state.pair.reset(); ++state.dropped; state.pairCapture=false;
-                if(log) log("XR FPS / GPU strip failed: the headset goes on without it");
-                return true;
-            }
-            bool submitted{};
-            if(state.hudRedirected && state.hudTarget.texture) {
-                // This frame's HUD went to the HUD target: onto its own panel, in front of the pair.
-                state.hudUsed=true;
-                auto overlay=state.pair->AcquireOverlay();
-                auto* panel=overlay.Resource12();
-                const bool capture=state.pairCapture && state.captureRun<=1 && panel && state.hudCapture.Prepare(state.device.Get(),panel,width,height);
-                if(!panel || overlay.Width()!=width || overlay.Height()!=height ||
-                   !state.copier.Hud(state.hudTarget.texture.Get(),state.hudTarget.view,panel,width,height,capture ? &state.hudCapture : nullptr) || !overlay.Complete()) {
-                    Stop(state,"hud-panel-incomplete"); return true;
-                }
-                unsigned opaque{};
-                if(state.copier.TakeCoverage(opaque)) {
-                    if(opaque>=4) { ++state.coveredRun; state.clearRun=0; } else if(opaque<=1) { ++state.clearRun; state.coveredRun=0; }
-                    const bool covered=state.uiCovered ? state.clearRun<6 : state.coveredRun>=3;
-                    if(covered!=state.uiCovered && log)
-                        log("XR UI %s (opaque points %u of %u)",covered ? "covers the view: the HUD panel comes in front of you" : "no longer covers the view: the HUD panel goes back to its place",
-                            opaque,D3D12QueueCopy::ProbePoints);
-                    state.uiCovered=covered;
-                }
-                if(state.uiCovered) {
-                    const auto& placement=state.settings.placement;
-                    submitted=state.pair->SubmitOverlay(float(width)/float(height),placement.distance,placement.width,true,0.f,0.f);
-                } else {
-                    submitted=state.pair->SubmitOverlay(float(width)/float(height),state.hud.distance,state.hud.Width(),state.hud.follow,state.hud.RightMetres(),state.hud.UpMetres());
-                }
-                if(capture && submitted) SaveCapture(state,state.hudCapture,L"hud",state.pairs+1);
-            } else {
-                submitted=state.pair->Submit();
-            }
-            state.pair.reset();
-            if(!submitted) { Stop(state,"stereo-pair-incomplete"); return true; }
-            ++state.pairs;
-            frametiming12::Submitted(true);
-            if(state.perfDisplay) state.perfRate.Frame(GetTickCount64());
-            if(log && state.pairs==1)
-                log("XR performance summary GPU load from %s",frametiming12::DriverLoad() ? "the NVIDIA driver (NVML) and the Windows counters" : "the Windows counters");
-            if(log && (state.pairs<=3 || state.pairs%300==0))
-                log("XR stereo pairs=%llu dropped=%llu screen_fallbacks=%llu",static_cast<unsigned long long>(state.pairs),
-                    static_cast<unsigned long long>(state.dropped),static_cast<unsigned long long>(state.fallbacks));
-            if(state.pairCapture && state.captureRun>1) {
-                state.pairCapture=false;
-                state.runPairs.push_back(state.pairs);
-                if(--state.runLeft==0) {
-                    ++state.captures;
-                    if(log) log("XR capture run pairs=%llu-%llu dropped_during=%llu",static_cast<unsigned long long>(state.runPairs.front()),
-                                static_cast<unsigned long long>(state.runPairs.back()),static_cast<unsigned long long>(state.dropped-state.runDropped));
-                    for(size_t i=0;i<state.runPairs.size();++i) {
-                        SaveCapture(state,state.runCaptures[2*i],L"left",state.runPairs[i]);
-                        SaveCapture(state,state.runCaptures[2*i+1],L"right",state.runPairs[i]);
-                    }
-                }
-            } else if(state.pairCapture) {
-                ++state.captures; state.pairCapture=false;
-                SaveCapture(state,state.capture,L"left",state.pairs); SaveCapture(state,state.captureRight,L"right",state.pairs);
-            }
+            const auto outcome=SubmitStereo(state,width,height);
+            if(outcome==Outcome::Dropped) { ++state.dropped; state.pairCapture=false; return true; }
+            if(outcome==Outcome::Stopped) return true;
+            PairSubmitted(state);
         } else {
             // The main view rendered another eye or not at all: never show half a pair.
-            state.pair.reset(); cockpit::Withdraw(); ++state.dropped; state.pairCapture=false; state.wallKept=false;
+            state.pair.reset(); cockpit::Withdraw(); ++state.dropped; state.pairCapture=false; state.wallKept=false; TaaHistory(state,-1);
             if(log && state.dropped<=8)
                 log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
                     static_cast<unsigned long long>(state.expectId),eye,state.expectEye);
@@ -922,6 +1078,341 @@ bool StereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT heigh
         return false; // Not centred yet: the screen path waits too.
     }
     state.pair.emplace(std::move(frame));
+    state.renderViews=state.pair->Views();
+    PublishEye(state,0);
+    // This Present's image was rendered before the pair began, without an eye: the headset keeps its last frame.
+    return true;
+}
+
+// The eye's G-buffer depth (eyedepth) into its slot, as the game left it at this Present. Missing depth only leaves the
+// generator without it for this eye.
+void HoldDepth(ScreenState& state,ScreenState::Generation::Slot& slot,unsigned eye) {
+    auto& gen=state.gen;
+    slot.haveDepth[eye]=false;
+    ComPtr<ID3D12Resource> depth;
+    D3D12_RESOURCE_STATES depthState{};
+    uint64_t sequence{};
+    if(!eyedepth::Current(depth,depthState,&sequence)) { ++gen.depthMissing; return; }
+    // The game's frame copied its depth (eyedepth's in-stream copy), or it is last frame's: the generator goes without.
+    if(sequence && sequence==gen.depthSequence) {
+        if(auto log=logger.load(); log && gen.reports++<8) log("XR frame generation: no new depth copy this frame (%llu)",static_cast<unsigned long long>(sequence));
+        ++gen.depthMissing; return;
+    }
+    gen.depthSequence=sequence;
+    auto desc=depth->GetDesc();
+    const auto storage=DepthStorage(desc.Format);
+    if(storage==DXGI_FORMAT_UNKNOWN) {
+        if(auto log=logger.load(); log && gen.reports++<8) log("XR frame generation: depth format %u not supported",unsigned(desc.Format));
+        ++gen.depthMissing; return;
+    }
+    auto& texture=slot.depth[eye];
+    if(texture) {
+        const auto have=texture->GetDesc();
+        if(have.Width!=desc.Width || have.Height!=desc.Height || have.Format!=storage) texture.Reset();
+    }
+    if(!texture) {
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC hold{};
+        hold.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; hold.Width=desc.Width; hold.Height=desc.Height; hold.DepthOrArraySize=1; hold.MipLevels=1;
+        hold.Format=storage; hold.SampleDesc.Count=1; hold.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        if(FAILED(state.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&hold,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&texture)))) {
+            if(auto log=logger.load(); log && gen.reports++<8) log("XR frame generation: no texture for a held depth (%llux%u format=%u)",
+                                                                    static_cast<unsigned long long>(desc.Width),desc.Height,unsigned(storage));
+            ++gen.depthMissing; return;
+        }
+        texture->SetName(eye ? L"F12020VR held right depth" : L"F12020VR held left depth");
+        if(auto log=logger.load(); log && gen.reports++<8)
+            log("XR frame generation: holding the G-buffer depth %llux%u format=%u (state 0x%x)",static_cast<unsigned long long>(desc.Width),desc.Height,
+                unsigned(desc.Format),unsigned(depthState));
+    }
+    if(!state.copier.DepthPlane(texture.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,depth.Get(),depthState)) { ++gen.depthMissing; return; }
+    slot.haveDepth[eye]=true;
+    // Lab: the left eye's depth with each capture, saved with the pair (SaveDepthCapture).
+    if(eye==0) gen.depthCaptured=state.pairCapture && gen.depthCapture.PrepareWhole(state.device.Get(),texture.Get()) &&
+                                 state.copier.ReadSubresource(texture.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,gen.depthCapture);
+}
+
+// Lab: the held left depth as a grey picture, near white to far black on a log scale of the distance, from the camera's
+// near and far planes (reversed Z: depth 1 at near, 0 at far). The plane is 32 bits a texel: a float, or 24-bit UNORM in
+// the low bits (D24S8, the game's G-buffer depth).
+void SaveDepthCapture(ScreenState& state,const ScreenState::Generation::Slot& slot,uint64_t frame) {
+    auto& gen=state.gen;
+    if(!gen.depthCaptured) return;
+    gen.depthCaptured=false;
+    auto log=logger.load();
+    if(!slot.depth[0]) return;
+    const bool unorm24=DepthStorage(slot.depth[0]->GetDesc().Format)==DXGI_FORMAT_R24G8_TYPELESS;
+    const uint8_t* data=state.copier.WaitIdle() ? gen.depthCapture.Map() : nullptr;
+    if(!data) { if(log) log("XR depth capture unavailable"); return; }
+    const float n=slot.haveCamera[0] ? slot.cameras[0].nearPlane : .1f,f=slot.haveCamera[0] ? slot.cameras[0].farPlane : 15000.f;
+    const UINT w=gen.depthCapture.width,h=gen.depthCapture.height,pitch=gen.depthCapture.footprint.Footprint.RowPitch;
+    std::vector<uint8_t> grey(size_t(w)*h*4);
+    double minD=1e30,maxD=0,minRaw=1e30,maxRaw=-1e30; unsigned sky{};
+    for(UINT y=0;y<h;++y) for(UINT x=0;x<w;++x) {
+        float d{};
+        if(unorm24) { uint32_t texel{}; std::memcpy(&texel,data+size_t(y)*pitch+size_t(x)*4,4); d=float(double(texel&0xffffffu)/16777215.0); }
+        else std::memcpy(&d,data+size_t(y)*pitch+size_t(x)*4,4);
+        const double distance=d>0.f ? double(n)*f/(double(d)*(f-n)+n) : double(f);
+        if(d<=0.f) ++sky;
+        minRaw=std::min(minRaw,double(d)); maxRaw=std::max(maxRaw,double(d));
+        minD=std::min(minD,distance); maxD=std::max(maxD,distance);
+        const double t=std::clamp(std::log(std::max(distance,double(n))/n)/std::log(double(f)/n),0.0,1.0);
+        const uint8_t v=uint8_t(255.0*(1.0-t));
+        auto* p=grey.data()+(size_t(y)*w+x)*4; p[0]=p[1]=p[2]=v; p[3]=255;
+    }
+    gen.depthCapture.Unmap();
+    const auto image=screenshot::Bmp(w,h,grey.data(),w*4,false);
+    const auto path=std::filesystem::path(state.folder)/(L"headset-depth-left-"+std::to_wstring(frame)+L".bmp");
+    std::ofstream output(path,std::ios::binary|std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(image.data()),std::streamsize(image.size()));
+    if(log) log("XR depth capture frame=%llu %ux%u%s near=%.3f far=%.0f depth min=%.7f max=%.7f distance min=%.3f max=%.1f sky=%u camera=%u",
+                static_cast<unsigned long long>(frame),w,h,unorm24 ? " unorm24" : "",double(n),double(f),minRaw,maxRaw,minD,maxD,sky,unsigned(slot.haveCamera[0]));
+}
+
+// Frame generation (docs/research/frame-generation.md). The eye just rendered goes into the pair's slot, through FSR when
+// it upscales, as it would go into its eye image; the slot's textures follow the eye images' description.
+bool HoldEye(ScreenState& state,ID3D12Resource* back,UINT width,UINT height,unsigned eye) {
+    auto& gen=state.gen;
+    auto& slot=gen.slots[gen.slot];
+    D3D12_RESOURCE_DESC desc{};
+    if(!state.xr.EyeImageDesc(desc) || desc.Width!=EyeWidth(state,width) || desc.Height!=EyeHeight(state,height)) return false;
+    // Typeless, so the generator reads it through a UNORM view whatever the eye images' (sRGB) format.
+    const unsigned family=FormatFamily(desc.Format);
+    if(!family) return false;
+    desc.Format=family==1 ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    slot.renderWidth=width; slot.renderHeight=height;
+    auto& texture=slot.eyes[eye];
+    if(texture) {
+        const auto have=texture->GetDesc();
+        if(have.Width!=desc.Width || have.Height!=desc.Height || have.Format!=desc.Format) texture.Reset();
+    }
+    if(!texture) {
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        desc.Alignment=0;
+        if(FAILED(state.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&texture)))) {
+            if(auto log=logger.load(); log && gen.reports++<8) log("XR frame generation: no texture for a held eye (%llux%u format=%u)",
+                                                                    static_cast<unsigned long long>(desc.Width),desc.Height,unsigned(desc.Format));
+            return false;
+        }
+        texture->SetName(eye ? L"F12020VR held right eye" : L"F12020VR held left eye");
+    }
+    if(eye==0) state.pairCapture=CaptureDue(state,state.pairs+1) && state.capture.Prepare(state.device.Get(),texture.Get(),UINT(desc.Width),desc.Height) &&
+                                 state.captureRight.Prepare(state.device.Get(),texture.Get(),UINT(desc.Width),desc.Height);
+    auto* readback=!state.pairCapture ? nullptr : eye==0 ? &state.capture : &state.captureRight;
+    const auto backDesc=back->GetDesc();
+    if(!state.mirror || state.mirror->GetDesc().Width!=backDesc.Width || state.mirror->GetDesc().Height!=backDesc.Height || state.mirror->GetDesc().Format!=backDesc.Format)
+        state.mirror=CreateMirror(state.device.Get(),backDesc);
+    const auto mirrorCopy=!state.mirror ? MirrorCopy::None : eye==0 ? MirrorCopy::Save : MirrorCopy::Restore;
+    if(!state.copier.Copy(back,texture.Get(),width,height,readback,state.mirror.Get(),mirrorCopy,Upscale(state))) return false;
+    HoldDepth(state,slot,eye);
+    slot.haveCamera[eye]=cockpit::CameraFor(state.expectId,slot.cameras[eye]);
+    if(!slot.haveCamera[eye]) ++gen.cameraMissing;
+    return true;
+}
+
+// A stereo headset frame (state.pair, just begun) showing a slot's eyes with the views they have.
+Outcome SubmitSlot(ScreenState& state,const ScreenState::Generation::Slot& slot,UINT width,UINT height) {
+    for(unsigned eye=0;eye<2;++eye) {
+        auto image=state.pair->AcquireEye(eye);
+        auto* resource=image.Resource12();
+        if(!resource || !slot.eyes[eye] ||
+           !state.copier.Whole(resource,D3D12_RESOURCE_STATE_RENDER_TARGET,slot.eyes[eye].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET) || !image.Complete()) {
+            Stop(state,"stereo-eye-incomplete"); return Outcome::Stopped;
+        }
+    }
+    if(!state.pair->SetLayerViews(slot.views)) { Stop(state,"stereo-views-invalid"); return Outcome::Stopped; }
+    return SubmitStereo(state,width,height);
+}
+
+// Begins a headset frame for frame generation, counted as the game's wait for the headset.
+Outcome BeginGenerationFrame(ScreenState& state) {
+    LARGE_INTEGER waitStart{}; QueryPerformanceCounter(&waitStart);
+    auto frame=state.xr.BeginFrame(++state.sequence);
+    TimingWait(state,waitStart);
+    if(!frame) {
+        if(state.xr.Exiting()) { Stop(state,"runtime-unavailable"); return Outcome::Stopped; }
+        return Outcome::Dropped;
+    }
+    state.pair.emplace(std::move(frame));
+    return Outcome::Submitted;
+}
+
+// Whether a slot has what the reprojection needs for both eyes.
+bool Reprojectable(const ScreenState::Generation::Slot& slot) {
+    return slot.complete && slot.eyes[0] && slot.eyes[1] && slot.haveDepth[0] && slot.haveDepth[1] && slot.haveCamera[0] && slot.haveCamera[1];
+}
+
+// Records the generated frame's eyes (state.pair, just begun: its own views, for its display time) from the last pair
+// (b) and the pair before (a, or null) into the reprojection's outputs. framemotion.h has the conventions.
+bool Reproject(ScreenState& state,const ScreenState::Generation::Slot& b,const ScreenState::Generation::Slot* a) {
+    auto& gen=state.gen;
+    auto& reprojection=gen.reprojection;
+    const auto desc=b.eyes[0]->GetDesc();
+    if(!reprojection.Ready() || reprojection.Width()!=desc.Width || reprojection.Height()!=desc.Height) {
+        if(!state.copier.WaitIdle()) return false; // the GPU may still read the last outputs
+        if(!reprojection.Initialize(state.device.Get(),desc.Format,UINT(desc.Width),desc.Height)) {
+            gen.reproject=false;
+            if(auto log=logger.load()) log("XR frame generation: the reprojection could not start (%llux%u format=%u); the frame between pairs repeats the last pair",
+                                           static_cast<unsigned long long>(desc.Width),desc.Height,unsigned(desc.Format));
+            return false;
+        }
+        if(auto log=logger.load()) log("XR frame generation: reprojection ready %llux%u",static_cast<unsigned long long>(desc.Width),desc.Height);
+    }
+    using namespace framemotion;
+    const auto& g=state.pair->Views();
+    const XrTime gTime=state.xr.DisplayTime();
+    // How far the game's camera goes on past b: the share of a's step to b that the display time adds.
+    double t=0;
+    if(a && b.displayTime>a->displayTime && gTime>b.displayTime) t=std::clamp(double(gTime-b.displayTime)/double(b.displayTime-a->displayTime),0.0,1.5);
+    const auto toFloats=[](const M4& m) { FrameReprojection::Matrix out{}; for(unsigned i=0;i<16;++i) out[i]=float(m[i]); return out; };
+    std::array<FrameReprojection::Motion,2> motion;
+    std::array<FrameReprojection::Eye,2> eyesB,eyesA;
+    for(unsigned eye=0;eye<2;++eye) {
+        const M4 eB=FromPose(EyePose(state,b.views[eye].pose)),eG=FromPose(EyePose(state,g[eye].pose));
+        const M4 wB=FromFloats(b.cameras[eye].world);
+        const M4 wG=a ? Extrapolate(FromFloats(a->cameras[eye].world),wB,t) : wB;
+        const M4 mB=Multiply(eB,wB),mG=Multiply(eG,wG);
+        auto& m=motion[eye];
+        m.bToG={toFloats(Multiply(mB,InverseAffine(mG))),toFloats(Multiply(eB,InverseRigid(eG)))};
+        m.gToB={toFloats(Multiply(mG,InverseAffine(mB))),toFloats(Multiply(eG,InverseRigid(eB)))};
+        if(a) {
+            const M4 eA=FromPose(EyePose(state,a->views[eye].pose)),mA=Multiply(eA,FromFloats(a->cameras[eye].world));
+            const M4 mAInverse=InverseAffine(mA),eAInverse=InverseRigid(eA);
+            m.bToA={toFloats(Multiply(mB,mAInverse)),toFloats(Multiply(eB,eAInverse))};
+            m.gToA={toFloats(Multiply(mG,mAInverse)),toFloats(Multiply(eG,eAInverse))};
+            eyesA[eye]={a->eyes[eye].Get(),a->depth[eye].Get(),a->views[eye].fov,a->cameras[eye].nearPlane,a->cameras[eye].farPlane,
+                        a->renderWidth,a->renderHeight};
+        } else {
+            m.bToA=m.bToG; m.gToA=m.gToB;
+        }
+        eyesB[eye]={b.eyes[eye].Get(),b.depth[eye].Get(),b.views[eye].fov,b.cameras[eye].nearPlane,b.cameras[eye].farPlane,b.renderWidth,b.renderHeight};
+    }
+    return state.copier.Run([&](ID3D12GraphicsCommandList* list) {
+        return reprojection.Record(list,0,eyesB[0],eyesA[0],g[0].fov,motion[0]) && reprojection.Record(list,1,eyesB[1],eyesA[1],g[1].fov,motion[1]);
+    });
+}
+
+// The generated eyes into the frame's images, shown with the frame's own views.
+Outcome SubmitGenerated(ScreenState& state,UINT width,UINT height) {
+    for(unsigned eye=0;eye<2;++eye) {
+        auto image=state.pair->AcquireEye(eye);
+        auto* resource=image.Resource12();
+        if(!resource || !state.copier.Whole(resource,D3D12_RESOURCE_STATE_RENDER_TARGET,state.gen.reprojection.Output(eye),D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
+           !image.Complete()) {
+            Stop(state,"stereo-eye-incomplete"); return Outcome::Stopped;
+        }
+    }
+    return SubmitStereo(state,width,height);
+}
+
+// Lab: the generated left eye and the left eye it came from, with the pair captured next (headset-left-<pair>.bmp).
+void SaveGeneratedCapture(ScreenState& state,const ScreenState::Generation::Slot& source) {
+    auto& gen=state.gen;
+    auto* output=gen.reprojection.Output(0);
+    if(!output || !source.eyes[0]) return;
+    if(gen.generatedCapture[0].PrepareWhole(state.device.Get(),output) &&
+       state.copier.ReadSubresource(output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,gen.generatedCapture[0]))
+        SaveCapture(state,gen.generatedCapture[0],L"generated-left",state.pairs+1);
+    if(gen.generatedCapture[1].PrepareWhole(state.device.Get(),source.eyes[0].Get()) &&
+       state.copier.ReadSubresource(source.eyes[0].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,gen.generatedCapture[1]))
+        SaveCapture(state,gen.generatedCapture[1],L"generated-source-left",state.pairs+1);
+}
+
+// The headset frame between two real pairs, at a left eye's Present: the last pair (b) moved to this frame's views and
+// display time with its depth (Reproject), the world carried on as the pair before (a) moved to b; or b repeated with
+// its own views, which the runtime turns to the head's pose at display. None before a stretch of 3D's first complete
+// pair: the headset keeps its last frame.
+Outcome GeneratedFrame(ScreenState& state,UINT width,UINT height) {
+    auto& gen=state.gen;
+    const auto& source=gen.slots[(gen.slot+2)%3];
+    const auto& before=gen.slots[(gen.slot+1)%3];
+    if(!source.complete) { ++gen.skipped; return Outcome::Dropped; }
+    auto outcome=BeginGenerationFrame(state);
+    if(outcome!=Outcome::Submitted) { if(outcome==Outcome::Dropped) ++gen.failures; return outcome; }
+    const bool haveBefore=Reprojectable(before) && before.pair+1==source.pair;
+    const bool reprojected=gen.reproject && Reprojectable(source) && Reproject(state,source,haveBefore ? &before : nullptr);
+    outcome=reprojected ? SubmitGenerated(state,width,height) : SubmitSlot(state,source,width,height);
+    if(outcome==Outcome::Submitted) { ++gen.generated; if(reprojected) ++gen.reprojected; }
+    else if(outcome==Outcome::Dropped) ++gen.failures;
+    if(reprojected && outcome==Outcome::Submitted && state.pairCapture) SaveGeneratedCapture(state,source);
+    auto log=logger.load();
+    if(log && outcome==Outcome::Submitted && (gen.generated<=3 || gen.generated%600==0))
+        log("XR frame generation generated=%llu reprojected=%llu skipped=%llu failures=%llu pairs=%llu (%s pair %llu%s) depth_missing=%llu camera_missing=%llu",
+            static_cast<unsigned long long>(gen.generated),static_cast<unsigned long long>(gen.reprojected),static_cast<unsigned long long>(gen.skipped),
+            static_cast<unsigned long long>(gen.failures),static_cast<unsigned long long>(state.pairs),reprojected ? "reprojected" : "repeated",
+            static_cast<unsigned long long>(source.pair),reprojected && haveBefore ? " with the one before" : "",
+            static_cast<unsigned long long>(gen.depthMissing),static_cast<unsigned long long>(gen.cameraMissing));
+    return outcome;
+}
+
+// The real pair at its right eye's Present, with the views it was rendered with. Its slot then becomes the generator's
+// newest source and the next pair takes the oldest slot.
+Outcome RealFrame(ScreenState& state,UINT width,UINT height) {
+    auto& gen=state.gen;
+    auto& slot=gen.slots[gen.slot];
+    auto outcome=BeginGenerationFrame(state);
+    if(outcome!=Outcome::Submitted) return outcome;
+    slot.views=state.renderViews;
+    slot.displayTime=state.xr.DisplayTime();
+    outcome=SubmitSlot(state,slot,width,height);
+    if(outcome!=Outcome::Submitted) return outcome;
+    slot.complete=true; slot.pair=state.pairs+1;
+    if(state.pairCapture) SaveDepthCapture(state,slot,state.pairs+1);
+    gen.slot=(gen.slot+1)%3; gen.slots[gen.slot].complete=false;
+    return outcome;
+}
+
+// One stereo Present with frame generation: one headset frame per game frame, so each game frame has a whole headset
+// period. The left eye's Present submits the generated frame, the right eye's the real pair. Each pair's views are
+// predicted for the headset frame after next when its left eye is asked for (a generated frame comes between). Returns
+// false when this Present is not part of a stereo pair: the caller shows it on the virtual screen.
+bool GeneratedStereoPresent(ScreenState& state,ID3D12Resource* back,UINT width,UINT height) {
+    uint64_t id{}; unsigned eye{};
+    const bool seen=cockpit::TakeSeen() && !videoplayback::Playing();
+    const bool rendered=cockpit::TakeUsed(id,eye);
+    auto log=logger.load();
+    auto& gen=state.gen;
+    if(gen.open) {
+        if(rendered && id==state.expectId && eye==state.expectEye) {
+            if(!HoldEye(state,back,width,height,eye)) { Stop(state,"stereo-eye-incomplete"); return true; }
+            TaaHistory(state,int(eye));
+            if(eye==0) {
+                WallPicture(state,false);
+                if(GeneratedFrame(state,width,height)==Outcome::Stopped) return true;
+                PublishEye(state,1);
+                return true;
+            }
+            WallPicture(state,true);
+            const auto outcome=RealFrame(state,width,height);
+            if(outcome==Outcome::Stopped) return true;
+            if(outcome==Outcome::Dropped) { ++state.dropped; state.pairCapture=false; }
+            else PairSubmitted(state);
+        } else {
+            // The main view rendered another eye or not at all: never show half a pair, nor generate from an old one.
+            gen.open=false; cockpit::Withdraw(); ++state.dropped; state.pairCapture=false; state.wallKept=false; TaaHistory(state,-1);
+            for(auto& slot:gen.slots) slot.complete=false;
+            if(log && state.dropped<=8)
+                log("XR stereo pair dropped rendered=%u id=%llu/%llu eye=%u/%u",unsigned(rendered),static_cast<unsigned long long>(id),
+                    static_cast<unsigned long long>(state.expectId),eye,state.expectEye);
+            if(!seen) { state.drivingFrames=0; ++state.fallbacks; return false; }
+        }
+    } else if(!seen) {
+        state.drivingFrames=0; ++state.fallbacks; // Not a 3D scene (intro videos, menus, loading): the virtual screen.
+        return false;
+    } else if(++state.drivingFrames<EnterStereoFrames) {
+        return false; // The driving view must last a moment before 3D starts.
+    } else {
+        for(auto& slot:gen.slots) slot.complete=false; // a new stretch of 3D never shows the last one's pair
+    }
+    const XrTime last=state.xr.DisplayTime();
+    const XrDuration period=state.xr.DisplayPeriod();
+    std::array<XrView,2> views{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+    if(last<=0 || period<=0 || !state.xr.LocateViews(last+2*period,views)) {
+        gen.open=false;
+        if(state.xr.Exiting()) { Stop(state,"runtime-unavailable"); return true; }
+        return false; // Not centred yet: the screen path waits too.
+    }
+    state.renderViews=views; gen.open=true;
     PublishEye(state,0);
     // This Present's image was rendered before the pair began, without an eye: the headset keeps its last frame.
     return true;
@@ -1010,7 +1501,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         if(state.stereo && (toggleKey || toggleButton)) {
             state.forcedScreen=!state.forcedScreen;
             // The game's own camera comes back at once: no eye is asked for and a pair in progress is dropped.
-            if(state.forcedScreen) { state.pair.reset(); cockpit::Withdraw(); }
+            if(state.forcedScreen) { state.pair.reset(); state.gen.open=false; cockpit::Withdraw(); }
             log("XR toggle %s: the headset shows %s",toggleKey ? ("key="+state.settings.toggleKey.Describe()).c_str() : "button",
                 state.forcedScreen ? "the virtual screen until it is pressed again" : "3D when the game drives");
         }
@@ -1052,7 +1543,7 @@ void BeforePresent(IDXGISwapChain* chain,ID3D12CommandQueue* queue,Logger log) n
         } hudNext{state};
         if(state.stereo) {
             cockpit::SetSceneAspect(float(width)/float(height));
-            const bool stereo=!state.forcedScreen && StereoPresent(state,back.Get(),width,height);
+            const bool stereo=!state.forcedScreen && (state.gen.requested ? GeneratedStereoPresent(state,back.Get(),width,height) : StereoPresent(state,back.Get(),width,height));
             if(stereo!=state.lastStereo && state.switches<64) {
                 ++state.switches; state.lastStereo=stereo;
                 log("XR headset shows %s (pairs=%llu)",stereo ? "3D" : "the virtual screen",static_cast<unsigned long long>(state.pairs));

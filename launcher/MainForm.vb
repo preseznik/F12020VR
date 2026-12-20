@@ -40,6 +40,7 @@ Partial Public Class MainForm
     Private qualityBefore As Dictionary(Of String, String)
     Private ReadOnly upscale As New CheckBox With {.Name = "VrUpscale", .Text = "Upscale with AMD FidelityFX Super Resolution 1 below 100 %", .AutoSize = True}
     Private ReadOnly sharedOncePerPair As New CheckBox With {.Name = "SharedOncePerPair", .Text = "Mirrors and reflections once per stereo pair (experimental)", .AutoSize = True}
+    Private ReadOnly frameGeneration As New CheckBox With {.Name = "FrameGeneration", .Text = "Frame generation 2x (experimental)", .AutoSize = True}
     Private ReadOnly tabs As New ModernTabs With {.Name = "LauncherTabs", .Dock = DockStyle.Fill}
     Private ReadOnly hudFollow As New CheckBox With {.Name = "HudFollow", .Text = "Follow my view (off: stays where you recentered)", .AutoSize = True}
     Private hudDistance As ValueSlider
@@ -362,11 +363,11 @@ Partial Public Class MainForm
                                                   fieldOfView.Minimum = LauncherSettings.MinimumFieldOfView(helmetView.Checked)
                                                   helmetView.Enabled = helmetView.Checked OrElse fieldOfView.Value < 100
                                               End Sub
-        antiAliasingChoice.Items.AddRange({"CMAA2", "Off"})
+        antiAliasingChoice.Items.AddRange({"CMAA2", "DLSS (NVIDIA RTX, experimental)", "Off"})
         antiAliasingChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrAntiAliasingModes, settings.VrAntiAliasing))
         LauncherLayout.StyleChoice(antiAliasingChoice, Me)
         LauncherLayout.Field(section, "Anti-aliasing in 3D", antiAliasingChoice)
-        section.Controls.Add(Info("VrAntiAliasingNote", "In 3D each eye is its own game frame. TAA, DLSS, checkerboard rendering and FidelityFX sharpening build on the previous frame, which would be the other eye's, so 3D sessions turn them off. CMAA2 is F1 2020's own edge smoothing within each frame: it removes most stair-stepped edges for about 3 % of the frame rate. A higher 3D render scale also smooths edges, at a much higher cost. The flat screen keeps your own anti-aliasing."))
+        section.Controls.Add(Info("VrAntiAliasingNote", "CMAA2 is F1 2020's own edge smoothing within each frame: it removes most stair-stepped edges for about 3 % of the frame rate, but thin edges still crawl when you move. DLSS (NVIDIA RTX cards) also smooths edges over time, so fences and posts stay calm, but the picture is softer and fast-passing trees can smear. For DLSS both eyes render the same, wider field of view (about a quarter more pixels with most headsets) at two thirds of the size, about the cost of CMAA2. The first 3D session with DLSS learns your headset's field of view, so that one is a little softer. A higher 3D render scale also smooths edges, at a much higher cost. The flat screen keeps your own anti-aliasing."))
         steadyCamera.Checked = settings.VrSteadyCamera
         LauncherLayout.Field(section, "Camera", steadyCamera)
         section.Controls.Add(Info("SteadyCameraNote", "F1 2020 moves its onboard cameras by itself with G-forces, cornering, speed, kerbs, bumps and hits. In the headset your own head moves the view, so VR sessions turn this off for the whole session. Normal Launch keeps the game's own camera."))
@@ -376,6 +377,9 @@ Partial Public Class MainForm
         sharedOncePerPair.Checked = settings.SharedOncePerPair
         LauncherLayout.Field(section, "Shared work", sharedOncePerPair)
         section.Controls.Add(Info("SharedOncePerPairNote", "Each stereo pair is two game frames. With this on, the mirrors and car reflections are drawn on one of them and the other eye reuses them (5 ms old). Shadows are always drawn for each eye."))
+        frameGeneration.Checked = settings.FrameGeneration
+        LauncherLayout.Field(section, "Frame rate", frameGeneration)
+        section.Controls.Add(Info("FrameGenerationNote", "The game renders half the headset's frame rate in 3D (45 stereo pairs a second at 90 Hz), and F12020VR makes the frame between each two pairs itself: the last pair moved to your head's new position with its depth, the track carried on as the car moved, the cockpit kept with the car. It roughly halves the GPU and CPU work per second for no added delay; fast-moving cars and edges can show small artefacts. The headset's strip shows the pairs as 45/90 x2. Built into F12020VR, no other program needed."))
     End Sub
 
     ' Graphics > VR screen: the flat screen in the headset (menus, loading screens, the Toggle VR key's view).
@@ -792,6 +796,7 @@ Partial Public Class MainForm
         stereo.Checked = value.VrStereo : vr3dCarViews.Checked = value.Vr3dCarViews : vr3dCinematic.Checked = value.Vr3dCinematic
         steadyCamera.Checked = value.VrSteadyCamera : skipVideos.Checked = value.SkipIntroVideos
         lighterReflections.Checked = value.LighterReflections : sharedOncePerPair.Checked = value.SharedOncePerPair
+        frameGeneration.Checked = value.FrameGeneration
         upscale.Checked = value.VrUpscale
         antiAliasingChoice.SelectedIndex = Math.Max(0, Array.IndexOf(LauncherSettings.VrAntiAliasingModes, value.VrAntiAliasing))
         Dim scaleIndex = Array.IndexOf(LauncherSettings.VrRenderScales, value.VrRenderScale)
@@ -848,6 +853,7 @@ Partial Public Class MainForm
         settings.SkipIntroVideos = skipVideos.Checked
         settings.LighterReflections = lighterReflections.Checked
         settings.SharedOncePerPair = sharedOncePerPair.Checked
+        settings.FrameGeneration = frameGeneration.Checked
         settings.VrAntiAliasing = LauncherSettings.VrAntiAliasingModes(Math.Max(0, antiAliasingChoice.SelectedIndex))
         settings.HudFollow = hudFollow.Checked
         settings.HudDistanceCm = hudDistance.Value * 5 : settings.HudSize = hudSize.Value * 5

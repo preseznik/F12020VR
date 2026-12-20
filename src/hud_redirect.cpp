@@ -181,15 +181,13 @@ void Mark(const void* list,uint8_t marks,const D3D12_RESOURCE_DESC* shared=nullp
     if(shared && listsLogged.load(std::memory_order_relaxed)<LoggedLists)
         found.Add({static_cast<UINT>(shared->Width),shared->Height,shared->Format,depthOnly});
 }
-// The back buffer's size and its halvings (to 1/64) are the view's own targets; anything else is shared.
+// The view's own targets have the back buffer's shape: its size, its halvings (to 1/64) and the smaller sizes an upscaler
+// renders at (DLSS Quality's 2/3 and their halvings; docs/research/foveated-rendering.md), each within a pixel's
+// rounding per axis. Anything else (the mirrors' 512x512 and 1024x384, cube faces, shadow maps) is shared.
 uint8_t TargetClass(const D3D12_RESOURCE_DESC& desc) noexcept {
     const UINT width=backWidth.load(std::memory_order_relaxed),height=backHeight.load(std::memory_order_relaxed);
     if(!width || !height) return PerView;
-    for(UINT shift=0;shift<=6;++shift) {
-        const long long w=width>>shift,h=height>>shift;
-        if(std::llabs(static_cast<long long>(desc.Width)-w)<=1 && std::llabs(static_cast<long long>(desc.Height)-h)<=1) return PerView;
-    }
-    return SharedTarget;
+    return SameShape(desc.Width,desc.Height,width,height) ? PerView : SharedTarget;
 }
 ID3D12Resource* TargetView(SIZE_T handle) {
     std::shared_lock lock(targetMutex);
