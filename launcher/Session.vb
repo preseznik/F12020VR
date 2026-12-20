@@ -168,6 +168,10 @@ Public Class VrSessionOptions
     Public Property Upscale As Boolean?
     ' --antialiasing: Graphics > Anti-aliasing in 3D for this session only ("" keeps the saved one).
     Public Property AntiAliasing As String = ""
+    ' Lab runs: DLSS's mode ("quality", "balanced", "performance", "ultra_performance") and sharpening (0-100, -1 = the
+    ' saved choice) for this session only.
+    Public Property DlssMode As String = ""
+    Public Property DlssSharpness As Integer = -1
     ' Lab runs: frame generation ("off", "2x"; "" = off) for this session only (docs/research/frame-generation.md).
     Public Property FrameGeneration As String = ""
     ' Lab runs: Settings > Diagnostics > FPS, GPU + CPU usage for this session only ("off", "follow", "fixed"; "" = the saved choice).
@@ -340,6 +344,8 @@ Public Class VrSession
             If options.SteadyCamera.HasValue Then settings.VrSteadyCamera = options.SteadyCamera.Value
             If options.Upscale.HasValue Then settings.VrUpscale = options.Upscale.Value
             If options.AntiAliasing <> "" Then settings.VrAntiAliasing = options.AntiAliasing
+            If options.DlssMode <> "" Then settings.VrDlssMode = options.DlssMode
+            If options.DlssSharpness >= 0 Then settings.VrDlssSharpness = options.DlssSharpness
             If options.PerformanceDisplay <> "" Then settings.PerformanceDisplay = options.PerformanceDisplay
             If options.ScreenDistanceCm > 0 Then settings.VrScreenDistanceCm = options.ScreenDistanceCm : settings.VrScreenSize = options.ScreenSize
             If options.CockpitWheel <> "" Then settings.CockpitWheel = options.CockpitWheel
@@ -413,6 +419,7 @@ Public Class VrSession
                 "stereo=" & If(stereo, "1", "0"), "flat_views=" & If(stereo, settings.FlatViewsEnvironment(), ""), "steady_camera=" & If(settings.VrSteadyCamera, "1", "0"), "cockpit_wheel=" & settings.CockpitWheel & If(settings.CockpitWheel = "follow", " " & settings.WheelRotation, ""), "hud=" & settings.HudEnvironment(), "seat=" & settings.SeatEnvironment(), "skip_videos=" & If(settings.SkipIntroVideos, "1", "0"),
                 "matched_eyes=" & If(matched, matchedWidth.ToString("0.000", Globalization.CultureInfo.InvariantCulture) & " " & If(matchedFrom = "", "unlearned", matchedFrom), ""),
                 "lighter_reflections=" & If(stereo AndAlso settings.LighterReflections, "1", "0"), "shared_once_per_pair=" & If(stereo AndAlso settings.SharedOncePerPair, "1", "0"), "vr_antialiasing=" & If(stereo, settings.VrAntiAliasing, ""),
+                "dlss_mode=" & If(stereo AndAlso settings.VrAntiAliasing = "dlss", settings.VrDlssMode, ""), "dlss_sharpness=" & If(stereo AndAlso settings.VrAntiAliasing = "dlss", settings.VrDlssSharpness.ToString(Globalization.CultureInfo.InvariantCulture), ""),
                 "vr_quality=" & GraphicsCatalog.Current.Format(quality), "vr_quality_choices=" & GraphicsCatalog.Current.Format(settings.VrGraphicsQuality),
                 "render_scale=" & settings.VrRenderScale, "frame_generation=" & If(stereo AndAlso settings.FrameGeneration, "2x", "off"), "fsr=" & If(upscale.HasValue, upscale.Value.Width & "x" & upscale.Value.Height, ""), "fov=" & If(stereo, settings.VrFovWidth() & "x" & settings.VrFovHeight(), ""), "lab_capture=" & If(options.LabCapture, "1", "0"),
                 "performance_display=" & If(stereo, settings.PerformanceDisplay, "off"), "vr_screen=" & settings.ScreenEnvironment(),
@@ -491,6 +498,14 @@ Public Class VrSession
                 start.Environment("F12020VR_FSR") = String.Format(Globalization.CultureInfo.InvariantCulture, "{0}x{1}", upscale.Value.Width, upscale.Value.Height)
             Else
                 start.Environment.Remove("F12020VR_FSR")
+            End If
+            ' Graphics > Anti-aliasing in 3D > DLSS mode and sharpening (src/dlss_settings.h): 3D sessions with DLSS.
+            Dim dlss = stereo AndAlso settings.VrAntiAliasing = "dlss"
+            If dlss Then
+                start.Environment("F12020VR_DLSS_MODE") = settings.VrDlssMode
+                start.Environment("F12020VR_DLSS_SHARPNESS") = settings.VrDlssSharpness.ToString(Globalization.CultureInfo.InvariantCulture)
+            Else
+                start.Environment.Remove("F12020VR_DLSS_MODE") : start.Environment.Remove("F12020VR_DLSS_SHARPNESS")
             End If
             ' Graphics > Performance > Frame generation: the game renders half the headset's rate in 3D.
             If stereo AndAlso settings.FrameGeneration Then

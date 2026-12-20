@@ -23,7 +23,7 @@ Public NotInheritable Class ControlsTab
     Private ReadOnly notify As Action(Of String)
     Private ReadOnly tips As ToolTip
     Private ReadOnly recenterKeyButton As New Button With {.Name = "RecenterKey", .AutoSize = True}
-    Private ReadOnly recenterNote As New Label With {.Name = "RecenterKeyNote", .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False}
+    Private ReadOnly recenterNote As New TutorialNote("RecenterKeyNote", "", "")
     Private ReadOnly recenterDeviceButton As New Button With {.Name = "RecenterButton", .AutoSize = True, .UseMnemonic = False}
     Private ReadOnly clearRecenterDevice As New Button With {.Name = "ClearRecenterButton", .Text = "Clear", .AutoSize = True}
     Private ReadOnly keepLevel As New CheckBox With {.Name = "RecenterKeepLevel", .Text = "Keep the horizon level (recommended)", .AutoSize = True}
@@ -87,8 +87,8 @@ Public NotInheritable Class ControlsTab
         BuildControllers(body)
     End Sub
 
-    Private Shared Function Note(name As String, text As String) As Label
-        Return New Label With {.Name = name, .AutoSize = True, .Margin = New Padding(0, 0, 0, 8), .UseMnemonic = False, .Text = text}
+    Private Shared Function Note(name As String, brief As String, full As String) As Label
+        Return New TutorialNote(name, brief, full)
     End Function
 
     Private Shared Function Row(name As String, ParamArray items As Control()) As FlowLayoutPanel
@@ -103,13 +103,13 @@ Public NotInheritable Class ControlsTab
         LauncherLayout.Field(section, "Recenter key", Row("RecenterKeyRow", recenterKeyButton))
         section.Controls.Add(recenterNote)
         LauncherLayout.Field(section, "Controller / wheel button", Row("RecenterButtonRow", recenterDeviceButton, clearRecenterDevice))
-        section.Controls.Add(Note("RecenterButtonNote", "Optional: a controller, wheel or button-box button (or D-pad / hat direction) that also recenters while F1 2020 is in front, so you can recenter without the keyboard. F12020VR reads the device without taking it over and sends nothing to the game; F1 2020 still receives the button, so pick one it doesn't use."))
+        section.Controls.Add(Note("RecenterButtonNote", "", "Optional: a controller, wheel or button-box button (or D-pad / hat direction) that also recenters while F1 2020 is in front, so you can recenter without the keyboard. F12020VR reads the device without taking it over and sends nothing to the game; F1 2020 still receives the button, so pick one it doesn't use."))
         section.Controls.Add(keepLevel)
-        section.Controls.Add(Note("RecenterKeepLevelNote", "On: recentering turns the view to face forward and keeps the horizon level, however your head is tilted. Off: the key or button also resets pitch and roll, so the way you hold your head when you press it becomes level; useful if your headset sits tilted."))
+        section.Controls.Add(Note("RecenterKeepLevelNote", "", "On: recentering turns the view to face forward and keeps the horizon level, however your head is tilted. Off: the key or button also resets pitch and roll, so the way you hold your head when you press it becomes level; useful if your headset sits tilted."))
         LauncherLayout.Field(section, "Toggle VR key", Row("ToggleVrKeyRow", toggleKeyButton, noToggleKey))
-        section.Controls.Add(Note("ToggleVrKeyNote", "In a 3D session this key switches the headset from 3D to the virtual screen, which shows F1 2020's own view, until you press it again: for a view that looks wrong or uncomfortable. F12 by default, as F1 2020 uses F1 to F11 itself; None turns it off."))
+        section.Controls.Add(Note("ToggleVrKeyNote", "Switches the headset between 3D and the virtual screen.", "In a 3D session this key switches the headset from 3D to the virtual screen, which shows F1 2020's own view, until you press it again: for a view that looks wrong or uncomfortable. F12 by default, as F1 2020 uses F1 to F11 itself; None turns it off."))
         LauncherLayout.Field(section, "Toggle VR button", Row("ToggleVrButtonRow", toggleDeviceButton, clearToggleDevice))
-        section.Controls.Add(Note("ToggleVrButtonNote", "Optional: a controller, wheel or button-box button (or D-pad / hat direction) that does what the Toggle VR key does while F1 2020 is in front, so you can switch without the keyboard. As with the recenter button, F1 2020 still receives it: pick one it doesn't use."))
+        section.Controls.Add(Note("ToggleVrButtonNote", "", "Optional: a controller, wheel or button-box button (or D-pad / hat direction) that does what the Toggle VR key does while F1 2020 is in front, so you can switch without the keyboard. As with the recenter button, F1 2020 still receives it: pick one it doesn't use."))
         AddHandler recenterKeyButton.Click, Sub() BeginKeyCapture("recenter")
         AddHandler toggleKeyButton.Click, Sub() BeginKeyCapture("toggle")
         For Each button In {recenterKeyButton, toggleKeyButton}
@@ -145,7 +145,7 @@ Public NotInheritable Class ControlsTab
     ' The seat and HUD menu: each action's fixed key and Xbox button, and its wheel button (wheel.txt).
     Public Sub BuildSeatMenu(body As Control)
         Dim section = LauncherLayout.Section(body, "Seat and HUD menu")
-        section.Controls.Add(Note("SeatMenuControlsNote", "In 3D the seat and HUD menu (Seat & HUD tab) works with the keyboard key and Xbox controller button shown beside each action. A wheel or button box can work it too: bind a button to each action here, or in the headset on the menu's Wheel page. Bind one to Open, save and close, and you can open the menu without the keyboard. The wheel's first hat moves without a binding; PgUp / PgDn (LB / RB) and − / + (LT / RT) set the HUD's distance and size."))
+        section.Controls.Add(Note("SeatMenuControlsNote", "", "In 3D the seat and HUD menu (Seat & HUD tab) works with the keyboard key and Xbox controller button shown beside each action. A wheel or button box can work it too: bind a button to each action here, or in the headset on the menu's Wheel page. Bind one to Open, save and close, and you can open the menu without the keyboard. The wheel's first hat moves without a binding; PgUp / PgDn (LB / RB) and − / + (LT / RT) set the HUD's distance and size."))
         For i = 0 To SeatMenuWheel.Names.Length - 1
             Dim index = i
             ' The wheel button first; the fixed key and Xbox button after it, wrapping below on a narrow window.
@@ -157,7 +157,7 @@ Public NotInheritable Class ControlsTab
             AddHandler wheelButtons(i).Click, Sub() BindWheelButton(index)
             AddHandler wheelClear(i).Click, Sub() ClearWheelButton(index)
         Next
-        section.Controls.Add(Note("SeatMenuWheelNote", "Wheel buttons are kept with Save settings or Launch VR and work from the next session; what you bind on the menu's Wheel page shows here after the session. The menu takes a button only while it is open, except Open, save and close; F1 2020 also receives it."))
+        section.Controls.Add(Note("SeatMenuWheelNote", "", "Wheel buttons are kept with Save settings or Launch VR and work from the next session; what you bind on the menu's Wheel page shows here after the session. The menu takes a button only while it is open, except Open, save and close; F1 2020 also receives it."))
         UpdateWheelLabels()
     End Sub
 
@@ -166,7 +166,7 @@ Public NotInheritable Class ControlsTab
         Dim driving = LauncherLayout.Section(body, "Driving controls")
         LauncherLayout.Field(driving, "Bindings", Row("DrivingControlsRow", drivingButton))
         driving.Controls.Add(drivingSummary)
-        driving.Controls.Add(Note("DrivingControlsNote", "Bind keys, controller, wheel, pedal and shifter inputs, calibrate them and set each wheel's force feedback here instead of in F1 2020's menus. Sessions write them into F1 2020's own preset for each device and put the preset back after; actions you don't bind keep F1 2020's. Practice and Race starts always use them, Normal launches when you choose. The window saves them itself."))
+        driving.Controls.Add(Note("DrivingControlsNote", "Set up your wheel, pedals and controller here, not in F1 2020's menus.", "Bind keys, controller, wheel, pedal and shifter inputs, calibrate them and set each wheel's force feedback here instead of in F1 2020's menus. Sessions write them into F1 2020's own preset for each device and put the preset back after; actions you don't bind keep F1 2020's. Practice and Race starts always use them, Normal launches when you choose. The window saves them itself."))
         AddHandler drivingButton.Click, Sub()
                                             Using dialog As New DrivingControlsForm(context)
                                                 dialog.ShowDialog(owner)
@@ -179,25 +179,25 @@ Public NotInheritable Class ControlsTab
         LauncherLayout.StyleChoice(cockpitWheel, owner)
         LauncherLayout.Field(wheelSection, "Cockpit wheel", cockpitWheel)
         LauncherLayout.Field(wheelSection, "Your wheel's rotation", wheelRotation)
-        wheelSection.Controls.Add(Note("CockpitWheelNote", "F1 2020 turns the steering wheel in the cockpit 180° each way at full steering, whatever your wheel's rotation. Follow keeps the driver: the wheel and hands turn with yours, degree for degree, up to the game's 180°, and stay there as you turn further. Set Your wheel's rotation to the rotation in your wheel's driver software (G HUB, Fanatec, Thrustmaster), lock to lock, with F1 2020 using all of it (no steering saturation). Handling and force feedback are unchanged. VR sessions only."))
+        wheelSection.Controls.Add(Note("CockpitWheelNote", "Follow turns the cockpit wheel with yours, up to 180° each way.", "F1 2020 turns the steering wheel in the cockpit 180° each way at full steering, whatever your wheel's rotation. Follow keeps the driver: the wheel and hands turn with yours, degree for degree, up to the game's 180°, and stay there as you turn further. Set Your wheel's rotation to the rotation in your wheel's driver software (G HUB, Fanatec, Thrustmaster), lock to lock, with F1 2020 using all of it (no steering saturation). Handling and force feedback are unchanged. VR sessions only."))
         tips.SetToolTip(cockpitWheel, "Default: F1 2020's own wheel, 180° each way at full steering. Follow: the cockpit wheel turns with yours up to 180° each way.")
         tips.SetToolTip(wheelRotation, "Your wheel's rotation lock to lock, as set in its driver software (900° is common). Used by Follow.")
         AddHandler cockpitWheel.SelectedIndexChanged, Sub() wheelRotation.Enabled = cockpitWheel.SelectedIndex > 0
         ShowCockpitWheel(Nothing)
         Dim rumble = LauncherLayout.Section(body, "Controller rumble")
         LauncherLayout.Field(rumble, "Strength", rumbleStrength)
-        rumble.Controls.Add(Note("RumbleStrengthNote", RumbleHelp))
+        rumble.Controls.Add(Note("RumbleStrengthNote", "", RumbleHelp))
         LauncherLayout.Field(rumble, "Engine", rumbleEngine)
         LauncherLayout.Field(rumble, "Braking", rumbleBraking)
-        rumble.Controls.Add(Note("RumbleEffectsNote", RumbleEffectsHelp))
+        rumble.Controls.Add(Note("RumbleEffectsNote", "", RumbleEffectsHelp))
         tips.SetToolTip(rumbleStrength, "Default: 300%. 100% is F1 2020's own rumble.")
         tips.SetToolTip(rumbleEngine, "Default: 40%. Hums with the revs on the light motor; Off turns it off.")
         tips.SetToolTip(rumbleBraking, "Default: 60%. Rumbles as you brake at speed, pulsing when a wheel locks; Off turns it off.")
         Dim section = LauncherLayout.Section(body, "Controllers")
         LauncherLayout.Field(section, "Live input", Row("LiveInputRow", liveInput))
-        section.Controls.Add(Note("LiveInputNote", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
+        section.Controls.Add(Note("LiveInputNote", "", "Shows your wheel, pedals, shifter and controllers as Windows sees them, whether F1 2020 has a preset of its own for each, and tests rumble or force feedback. It changes nothing."))
         section.Controls.Add(warnMissing)
-        section.Controls.Add(Note("WarnMissingControllersNote", "Before Launch and Launch VR, F12020VR looks for the wheels, pedals and button boxes your driving controls and buttons use. When Windows has given one a new identity (after a driver update or on another USB port), its bindings move to it by themselves. One that isn't connected is named before the game starts, so you can connect it first."))
+        section.Controls.Add(Note("WarnMissingControllersNote", "", "Before Launch and Launch VR, F12020VR looks for the wheels, pedals and button boxes your driving controls and buttons use. When Windows has given one a new identity (after a driver update or on another USB port), its bindings move to it by themselves. One that isn't connected is named before the game starts, so you can connect it first."))
         AddHandler liveInput.Click, Sub()
                                         Using monitor As New DrivingInputMonitor(DrivingInput.LibraryPath(context), ControllerPresets.Load(context))
                                             monitor.ShowDialog(owner)
@@ -480,10 +480,12 @@ Public NotInheritable Class ControlsTab
     Private Sub UpdateLabels()
         recenterKeyButton.Text = If(capturing = "recenter", "Press a key…", RecenterShortcut.Describe(recenterKey, recenterModifiers))
         Dim own = GameKey(recenterKey, recenterModifiers)
-        recenterNote.Text = "Press " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " while F1 2020 is in front to recenter the view. " &
+        ' Brief: only a clash with one of F1 2020's own keys (Settings > Launcher preferences > Tutorial shows the rest).
+        Dim clash = If(own = "" OrElse recenterKey = RecenterShortcut.DefaultKey, "",
+                       "F1 2020 uses " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " too (" & own & "); another key, or Ctrl or Shift with it, avoids that.")
+        recenterNote.SetTexts(clash, "Press " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " while F1 2020 is in front to recenter the view. " &
             If(own = "", "F1 2020 also receives the key; it uses F1 to F11 itself.",
-               If(recenterKey = RecenterShortcut.DefaultKey, "It is F1 2020's own head tracking reset too, the same job.",
-                  "F1 2020 uses " & RecenterShortcut.Describe(recenterKey, recenterModifiers) & " too (" & own & "); another key, or Ctrl or Shift with it, avoids that."))
+               If(recenterKey = RecenterShortcut.DefaultKey, "It is F1 2020's own head tracking reset too, the same job.", clash)))
         recenterDeviceButton.Text = If(recenterDevice Is Nothing, "Bind a button…", recenterDevice.Describe())
         clearRecenterDevice.Enabled = recenterDevice IsNot Nothing
         toggleKeyButton.Text = If(capturing = "toggle", "Press a key…", If(toggleKey = 0, "None", RecenterShortcut.Describe(toggleKey, toggleModifiers)))

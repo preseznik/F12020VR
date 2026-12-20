@@ -12,6 +12,7 @@ Public Class AboutForm
     Private ReadOnly context As InstallContext
     Private ReadOnly helpTabs As New ModernTabs With {.Dock = DockStyle.Fill, .Name = "HelpTabs"}
     Private ReadOnly instructions As InstructionsView
+    Private ReadOnly aboutTab As TabPage, aboutContent As Control
     Private ReadOnly client As HttpClient
     Private ReadOnly ownsClient As Boolean
     Private ReadOnly sessionBlocker As Func(Of String)
@@ -53,7 +54,7 @@ Public Class AboutForm
             "In 3D F1 2020 renders one eye per frame at your headset's per-eye resolution times the 3D render scale, so each headset frame is two game frames. The cockpit and T-cam are always 3D; the nose and chase cameras and replays' TV cameras are 3D when their boxes under Launcher > Session > 3D views are on. Intro videos, menus, loading screens and the pause menu stay on the flat screen in front of you.",
             "Sit as you drive and press the recenter key (F11 unless you change it under Controls > VR) to centre the view. The Toggle VR key (F12) switches between 3D and the flat screen at any time. F1 2020's own camera movement with G-forces, kerbs and bumps is off in VR (Graphics > VR rendering > Camera), as your head moves the view.",
             "The game keeps running, reading your wheel and controllers and sending force feedback, when its window isn't in focus, so clicking another window doesn't pause the race. The HUD has its own panel (see " & HelpHud & ").",
-            "Known limits: F1 2020's TAA, DLSS, checkerboard rendering and FidelityFX need the previous frame, which in 3D is the other eye's, so 3D sessions use CMAA2 or no anti-aliasing. A high render scale costs frame rate.")),
+            "Known limits: F1 2020's TAA, checkerboard rendering and FidelityFX need the previous frame, which in 3D is the other eye's, so 3D sessions use CMAA2, DLSS (both eyes then render one wider view) or no anti-aliasing. A high render scale costs frame rate.")),
         New HelpTopic(HelpDirect, Paragraphs(
             "Launcher > Session > Launch mode chooses what Launch and Launch VR start. Normal opens F1 2020's menus for careers, Grand Prix, Time Trial and multiplayer. Practice puts you on the track alone; Race puts you on the grid with the chosen number of opponents, from the chosen grid position. Choose the track, weather, car (driver and team), laps, camera, and whether F1 2020 quits after the finish or starts the same session again.",
             "Both go through F1 2020's own benchmark start with the car left to you: it has its default setup, Controls > Driving's bindings apply (F1 2020's own for actions you didn't bind), and the other cars are the game's AI. The camera you chose is set before the start lights. The results and screenshots that the benchmark start saves are removed afterwards; careers and saves are untouched.",
@@ -63,7 +64,7 @@ Public Class AboutForm
             "The choices apply to the launched session only: F12020VR answers the game's own reads of these settings while it runs and never writes them into your F1 2020 profile, so careers and Grand Prix keep your settings. As in F1 2020, ABS can only be off with braking assist off, so choosing one adjusts the other. Normal launches use the game's settings; change those in its menus.")),
         New HelpTopic(HelpGraphics, Paragraphs(
             "Graphics > Graphics preset picks F12020VR's VR presets, from VR Ultra to VR Potato. Recommend for this PC tunes them from your last 3D session's measured frame rate, and can be undone. Quality settings lists each of F1 2020's own options for VR sessions; Game setting keeps the game's.",
-            "VR rendering: the 3D render scale multiplies the headset's per-eye resolution (Settings > Headset check shows the result). A 3D field of view below 100 % trims the edges of each eye's view so the game renders fewer pixels; Helmet view trims only the top and bottom. Anti-aliasing in 3D is CMAA2, F1 2020's edge smoothing within one frame, or off. Reflections lightens the mirrors and car reflections, and Shared work draws them once per stereo pair.",
+            "VR rendering: the 3D render scale multiplies the headset's per-eye resolution (Settings > Headset check shows the result). A 3D field of view below 100 % trims the edges of each eye's view so the game renders fewer pixels; Helmet view trims only the top and bottom. Anti-aliasing in 3D is CMAA2, F1 2020's edge smoothing within one frame, DLSS (NVIDIA RTX cards; DLSS mode sets how small the game renders before DLSS enlarges it: Quality 67 %, Balanced 58 %, Performance 50 %, Ultra Performance 33 % per side; DLSS sharpening adds DLSS's own sharpening), or off. Settings > Launcher preferences > Tutorial shows the full explanation under every option. Reflections lightens the mirrors and car reflections, and Shared work draws them once per stereo pair.",
             "VR screen sets the size of the flat screen's game window, and how far away and how large the flat screen appears in the headset (1.5-6 m; at 100 % it is as wide as it is far away). All of these are for VR sessions only; your F1 2020 settings come back when the game closes.",
             "To see how a setting runs, turn on Settings > Diagnostics > FPS, GPU + CPU usage: in 3D a small strip below your view or below the HUD shows the frame rate against the headset's refresh rate (amber when it falls below 95 %), the graphics card's load and the processor's.")),
         New HelpTopic(HelpDesktop, Paragraphs(
@@ -119,6 +120,7 @@ Public Class AboutForm
         StartPosition = FormStartPosition.CenterParent
         ShowInTaskbar = False : MinimizeBox = False : MaximizeBox = True
         Dim aboutPage As New TabPage("About") With {.UseVisualStyleBackColor = False, .BackColor = BackColor, .AutoScroll = True}
+        aboutTab = aboutPage
         Dim instructionsPage As New TabPage("Instructions") With {.UseVisualStyleBackColor = False, .BackColor = BackColor, .Padding = New Padding(16)}
         helpTabs.TabPages.AddRange({aboutPage, instructionsPage})
         If initialTopic IsNot Nothing Then helpTabs.SelectedIndex = 1 ' A tab's Instructions link.
@@ -128,6 +130,7 @@ Public Class AboutForm
         layout.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
         aboutPage.Controls.Add(layout)
+        aboutContent = layout
         Dim logo As New PictureBox With {.Name = "AboutLogo", .Image = LauncherArt.Logo(), .SizeMode = PictureBoxSizeMode.Zoom, .Size = New Size(160, 160), .Margin = New Padding(0, 0, 20, 12)}
         layout.Controls.Add(logo, 0, 0)
         layout.SetRowSpan(logo, 4)
@@ -167,6 +170,26 @@ Public Class AboutForm
             availableUpdate = knownUpdate : DescribeUpdate()
         End If
         SetWorking(False)
+    End Sub
+
+    ' Help / About opens with all of the About page in view, without scrolling (the user's request, 2026-12-20). Once the
+    ' window has its display's scale and is laid out, it grows by what the page's content overflows, up to the display's
+    ' working area, and is centred on the launcher again. Opened on Instructions (a tab's link), it keeps its size.
+    Protected Overrides Sub OnLoad(e As EventArgs)
+        MyBase.OnLoad(e)
+        FitAbout()
+    End Sub
+
+    Private Sub FitAbout()
+        If helpTabs.SelectedTab IsNot aboutTab Then Return
+        helpTabs.PerformLayout() : aboutTab.PerformLayout()
+        Dim overflow = aboutContent.Height + aboutContent.Margin.Vertical - aboutTab.ClientSize.Height
+        If overflow <= 0 Then Return
+        Dim work = Screen.FromControl(Me).WorkingArea
+        Height = Math.Min(Height + overflow, work.Height)
+        If StartPosition <> FormStartPosition.CenterParent Then Return
+        CenterToParent()
+        Location = New Point(Math.Max(work.Left, Math.Min(Left, work.Right - Width)), Math.Max(work.Top, Math.Min(Top, work.Bottom - Height)))
     End Sub
 
     ' Version, status, the update buttons and the experimental opt-in, below the About links.

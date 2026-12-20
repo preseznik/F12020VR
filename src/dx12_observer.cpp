@@ -11,6 +11,7 @@
 #include "hud_redirect.h"
 #include "last_frame.h"
 #include "scene_constants.h"
+#include "dlss_settings.h"
 #include "steady_camera.h"
 #include "direct_start.h"
 #include "research_wheel.h"
@@ -159,6 +160,8 @@ void Initialize() {
         if(state.vr) if(const int rotation=cockpitwheel::RequestedRotation()) cockpitwheel::Install(rotation,Log);
         // Steady camera in VR (steady_camera.h): the game's own camera movement and shakes off for the session.
         if(state.vr && steadycamera::Requested()) steadycamera::Install(Log);
+        // Graphics > Anti-aliasing in 3D > DLSS mode and sharpening (dlss_settings.h), before the game builds its renderer.
+        if(state.vr && dlsssettings::Requested()) dlsssettings::Install(Log);
         // Head-tracked stereo for the main view (cockpit_vr.h): the DX12 set-camera handler, after its bytes match.
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);

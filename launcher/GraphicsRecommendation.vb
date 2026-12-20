@@ -75,7 +75,8 @@ Public NotInheritable Class GraphicsRecommendation
         End If
         Dim sameQuality = last.VrQuality IsNot Nothing AndAlso catalog.Format(last.VrQuality) = catalog.Format(currentQuality)
         If last.Fov <> LastVrSession.FovKey(current.VrFovWidth(), current.VrFovHeight()) OrElse last.LighterReflections <> current.LighterReflections OrElse
-           last.SharedOncePerPair <> current.SharedOncePerPair OrElse last.AntiAliasing <> current.VrAntiAliasing OrElse Not sameQuality Then
+           last.SharedOncePerPair <> current.SharedOncePerPair OrElse last.AntiAliasing <> current.VrAntiAliasing OrElse
+           (current.VrAntiAliasing = "dlss" AndAlso last.DlssMode <> current.VrDlssMode) OrElse Not sameQuality Then
             Return New Result With {.Reason = "The last 3D session ran with another 3D field of view, VR quality, anti-aliasing or Performance settings, so its frame rate doesn't tell how these would run. " & AfterSession}
         End If
 

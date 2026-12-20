@@ -13,7 +13,7 @@ Imports System.Windows.Forms
 ' into a race through F1 2020's benchmark mode (its file in <game>\benchmark is journaled like the others), --background
 ' (the game hands the foreground back), --lab-capture (the headset's screen image saved as BMPs in the log folder),
 ' --stereo / --flat (3D or the virtual screen whatever the saved setting), --lab-dx12, --graphics
-' element|attribute|value, --steady-camera on|off, --fsr on|off (Graphics > VR rendering > Upscaling for this session), --antialiasing cmaa2|dlss|off (Graphics > Anti-aliasing in 3D for this session),
+' element|attribute|value, --steady-camera on|off, --fsr on|off (Graphics > VR rendering > Upscaling for this session), --antialiasing cmaa2|dlss|off (Graphics > Anti-aliasing in 3D for this session), --dlss-mode quality|balanced|performance|ultra_performance --dlss-sharpness <0-100> (its DLSS mode and sharpening),
 ' --lab-recenter-at <seconds> (a recenter request as a bound
 ' controller button would make), --lab-toggle-vr-at <seconds> (the same for Toggle VR), --driving-controls <json> (Controls > Driving's file for this session),
 ' --cockpit-wheel game|follow --wheel-rotation <180-2520> (Controls > Driving > Cockpit steering wheel for this session),
@@ -149,6 +149,14 @@ Public Module Program
         If result.FrameGeneration <> "" AndAlso result.FrameGeneration <> "off" AndAlso result.FrameGeneration <> "2x" Then Throw New ArgumentException("--frame-generation takes off or 2x.")
         result.AntiAliasing = Argument(arguments, "--antialiasing", "")
         If result.AntiAliasing <> "" AndAlso Not LauncherSettings.VrAntiAliasingModes.Contains(result.AntiAliasing) Then Throw New ArgumentException("--antialiasing takes " & String.Join(", ", LauncherSettings.VrAntiAliasingModes) & ".")
+        result.DlssMode = Argument(arguments, "--dlss-mode", "")
+        If result.DlssMode <> "" AndAlso Not LauncherSettings.VrDlssModes.Contains(result.DlssMode) Then Throw New ArgumentException("--dlss-mode takes " & String.Join(", ", LauncherSettings.VrDlssModes) & ".")
+        Dim sharpness = Argument(arguments, "--dlss-sharpness", "")
+        If sharpness <> "" Then
+            Dim parsed As Integer
+            If Not Integer.TryParse(sharpness, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, parsed) OrElse parsed > 100 OrElse parsed Mod 10 <> 0 Then Throw New ArgumentException("--dlss-sharpness takes 0 to 100 in steps of 10.")
+            result.DlssSharpness = parsed
+        End If
         Dim fsr = Argument(arguments, "--fsr", "")
         If fsr <> "" Then
             If fsr <> "on" AndAlso fsr <> "off" Then Throw New ArgumentException("--fsr takes on or off.")

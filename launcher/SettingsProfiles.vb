@@ -8,6 +8,7 @@ Imports System.Text.Json.Serialization
 ' Portable choices only.
 Public Class ProfileValues
     Public Property ModernInterface As Boolean = True
+    Public Property Tutorial As Boolean
     Public Property RuntimeMode As String = "system"
     Public Property DiagnosticLogging As Boolean
     Public Property PerformanceDisplay As String = "off"
@@ -23,6 +24,8 @@ Public Class ProfileValues
     Public Property VrFieldOfView As Integer = 100
     Public Property VrHelmetView As Boolean
     Public Property VrAntiAliasing As String = "cmaa2"
+    Public Property VrDlssMode As String = "quality"
+    Public Property VrDlssSharpness As Integer
     Public Property LighterReflections As Boolean
     Public Property SharedOncePerPair As Boolean
     Public Property FrameGeneration As Boolean
@@ -62,10 +65,10 @@ Public Class ProfileValues
     Public Shared Function Capture(value As LauncherSettings) As ProfileValues
         value.Validate()
         Return New ProfileValues With {
-            .ModernInterface = value.ModernInterface, .RuntimeMode = value.RuntimeMode, .DiagnosticLogging = value.DiagnosticLogging, .PerformanceDisplay = value.PerformanceDisplay,
+            .ModernInterface = value.ModernInterface, .Tutorial = value.Tutorial, .RuntimeMode = value.RuntimeMode, .DiagnosticLogging = value.DiagnosticLogging, .PerformanceDisplay = value.PerformanceDisplay,
             .SkipIntroVideos = value.SkipIntroVideos, .VrStereo = value.VrStereo, .Vr3dCarViews = value.Vr3dCarViews, .Vr3dCinematic = value.Vr3dCinematic,
             .VrSteadyCamera = value.VrSteadyCamera, .CockpitWheel = value.CockpitWheel, .VrRenderScale = value.VrRenderScale, .VrUpscale = value.VrUpscale, .VrFieldOfView = value.VrFieldOfView, .VrHelmetView = value.VrHelmetView,
-            .VrAntiAliasing = value.VrAntiAliasing, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair, .FrameGeneration = value.FrameGeneration,
+            .VrAntiAliasing = value.VrAntiAliasing, .VrDlssMode = value.VrDlssMode, .VrDlssSharpness = value.VrDlssSharpness, .LighterReflections = value.LighterReflections, .SharedOncePerPair = value.SharedOncePerPair, .FrameGeneration = value.FrameGeneration,
             .VrGraphicsQuality = New Dictionary(Of String, String)(value.VrGraphicsQuality),
             .VrWindowWidth = value.VrWindowWidth, .VrWindowHeight = value.VrWindowHeight, .VrScreenDistanceCm = value.VrScreenDistanceCm, .VrScreenSize = value.VrScreenSize,
             .RecenterKey = value.RecenterKey, .RecenterModifiers = value.RecenterModifiers, .RecenterKeepLevel = value.RecenterKeepLevel,
@@ -82,10 +85,10 @@ Public Class ProfileValues
     ' This installation's settings with the profile's choices over them; everything else stays as it is here.
     Public Function ApplyTo(local As LauncherSettings) As LauncherSettings
         Dim result = LauncherDefaults.Copy(local)
-        result.ModernInterface = ModernInterface : result.RuntimeMode = If(RuntimeMode, "system") : result.DiagnosticLogging = DiagnosticLogging : result.PerformanceDisplay = If(PerformanceDisplay, "off")
+        result.ModernInterface = ModernInterface : result.Tutorial = Tutorial : result.RuntimeMode = If(RuntimeMode, "system") : result.DiagnosticLogging = DiagnosticLogging : result.PerformanceDisplay = If(PerformanceDisplay, "off")
         result.SkipIntroVideos = SkipIntroVideos : result.VrStereo = VrStereo : result.Vr3dCarViews = Vr3dCarViews : result.Vr3dCinematic = Vr3dCinematic
         result.VrSteadyCamera = VrSteadyCamera : result.CockpitWheel = If(CockpitWheel, "game") : result.VrRenderScale = VrRenderScale : result.VrUpscale = VrUpscale : result.VrFieldOfView = VrFieldOfView : result.VrHelmetView = VrHelmetView
-        result.VrAntiAliasing = If(VrAntiAliasing, "cmaa2") : result.LighterReflections = LighterReflections : result.SharedOncePerPair = SharedOncePerPair
+        result.VrAntiAliasing = If(VrAntiAliasing, "cmaa2") : result.VrDlssMode = If(LauncherSettings.VrDlssModes.Contains(VrDlssMode), VrDlssMode, "quality") : result.VrDlssSharpness = Math.Clamp((VrDlssSharpness \ 10) * 10, 0, 100) : result.LighterReflections = LighterReflections : result.SharedOncePerPair = SharedOncePerPair
         result.FrameGeneration = FrameGeneration
         result.VrGraphicsQuality = New Dictionary(Of String, String)(If(VrGraphicsQuality, New Dictionary(Of String, String)))
         result.VrWindowWidth = VrWindowWidth : result.VrWindowHeight = VrWindowHeight

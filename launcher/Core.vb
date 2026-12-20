@@ -183,6 +183,8 @@ End Class
 Public Class LauncherSettings
     Public Property Version As Integer = 1
     Public Property ModernInterface As Boolean = True
+    ' Settings > Launcher preferences > Tutorial: the full explanation under every option (TutorialNote), off by default.
+    Public Property Tutorial As Boolean
     Public Property RuntimeMode As String = "system" ' New installs follow the PC's active OpenXR runtime (DIRT3VR #07626461).
     Public Property SteamRuntimeManifest As String = ""
     Public Property VdxrRuntimeManifest As String = ""
@@ -418,6 +420,11 @@ Public Class LauncherSettings
         Return mode = "taa" OrElse mode = "dlss"
     End Function
     Public Property VrAntiAliasing As String = "cmaa2"
+    ' DLSS's mode and sharpening in 3D (src/dlss_settings.h): F1 2020 has DLSS Quality only, without sharpening; the
+    ' session patches its quality value and sharpening. Sharpness 0 is off, 10-100 % DLSS's own sharpening.
+    Public Shared ReadOnly VrDlssModes As String() = {"quality", "balanced", "performance", "ultra_performance"}
+    Public Property VrDlssMode As String = "quality"
+    Public Property VrDlssSharpness As Integer
     ' Graphics > Quality: F1 2020's own options for VR sessions (GraphicsQuality.vb), field -> choice id; an absent option
     ' keeps the game's own setting.
     Public Property VrGraphicsQuality As New Dictionary(Of String, String)
@@ -465,6 +472,8 @@ Public Class LauncherSettings
         If VrRenderScale < 50 OrElse VrRenderScale > 300 Then Throw New IOException("Choose a VR render scale between 50% and 300%.")
         If Not VrWindowSizes.Contains((VrWindowWidth, VrWindowHeight)) Then Throw New IOException("Choose one of the listed game window sizes for VR.")
         If Not VrAntiAliasingModes.Contains(VrAntiAliasing) Then Throw New IOException("Choose CMAA2, DLSS or Off for anti-aliasing in 3D.")
+        If Not VrDlssModes.Contains(VrDlssMode) Then Throw New IOException("Choose Quality, Balanced, Performance or Ultra Performance for DLSS.")
+        If VrDlssSharpness < 0 OrElse VrDlssSharpness > 100 OrElse VrDlssSharpness Mod 10 <> 0 Then Throw New IOException("Choose DLSS sharpening from Off to 100 % in steps of 10 %.")
         If Not CockpitWheels.Contains(CockpitWheel) Then Throw New IOException("Choose Default or Follow for the cockpit steering wheel.")
         If WheelRotation < MinWheelRotation OrElse WheelRotation > MaxWheelRotation Then
             Throw New IOException("Choose a wheel rotation from " & MinWheelRotation & "° to " & MaxWheelRotation & "°.")

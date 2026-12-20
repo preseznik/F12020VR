@@ -72,13 +72,13 @@ Partial Public Class MainForm
         Borrow(runtimeChoice.Parent, play)
         Borrow(stereo.Parent, play)
         Borrow(skipVideos.Parent, play)
-        play.Controls.Add(Info("QuickPlayNote", "Start your headset's software, then choose Launch VR: F1 2020's menus appear on a flat screen in front of you and races are in head-tracked 3D. Launch starts the game on the monitor. Runtime details and the headset check are under Advanced > Settings."))
+        play.Controls.Add(Info("QuickPlayNote", "Start your headset's software, then choose Launch VR.", "Start your headset's software, then choose Launch VR: F1 2020's menus appear on a flat screen in front of you and races are in head-tracked 3D. Launch starts the game on the monitor. Runtime details and the headset check are under Advanced > Settings."))
         Dim performance = Section(columns.Second, "Performance")
         Borrow(tabs.Controls.Find("VrQualityPreset", True).Single().Parent, performance, "VR quality")
         Borrow(scaleChoice.Parent, performance)
         Borrow(recommendButton.Parent.Parent, performance)
         Borrow(lastSession, performance)
-        performance.Controls.Add(Info("QuickPerformanceNote", "The VR presets are F12020VR's, from VR Ultra to VR Potato. Recommend for this PC tunes them from your last 3D session's frame rate. Each quality option, the field of view and anti-aliasing are under Advanced > Graphics."))
+        performance.Controls.Add(Info("QuickPerformanceNote", "Recommend tunes the VR preset from your last 3D session.", "The VR presets are F12020VR's, from VR Ultra to VR Potato. Recommend for this PC tunes them from your last 3D session's frame rate. Each quality option, the field of view and anti-aliasing are under Advanced > Graphics."))
         Dim comfort = Section(columns.Second, "Controls & comfort")
         For Each item In {("SimpleVrControls", "Recenter and Toggle VR keys…", "Controls", "VR"), ("SimpleSeat", "Seat position…", "Controls", "Seat"),
                           ("SimpleDriving", "Driving controls…", "Controls", "Driving"), ("SimpleHud", "HUD placement…", "Graphics", "")}
@@ -87,7 +87,7 @@ Partial Public Class MainForm
             AddHandler shortcut.Click, Sub() ShowAdvancedTab(pageTitle, subTitle)
             comfort.Controls.Add(shortcut)
         Next
-        content.Controls.Add(Info("QuickAdvancedNote", "Advanced shows every option on the Launcher, Graphics, Controls and Settings tabs. Switching views keeps every choice and saves nothing."))
+        content.Controls.Add(Info("QuickAdvancedNote", "", "Advanced shows every option on the Launcher, Graphics, Controls and Settings tabs. Switching views keeps every choice and saves nothing."))
         headers.AddRange(FindHeaders(quickPage))
         AddHandler viewPicker.ViewChanged, AddressOf ViewPickerChanged
         tips.SetToolTip(viewPicker, "Simple shows the essential choices on one page; Advanced groups all options into tabs. Switching never changes or saves settings.")

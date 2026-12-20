@@ -17,6 +17,8 @@ Public NotInheritable Class LastVrSession
     Public Property FrameGeneration As Boolean
     ' Anti-aliasing in 3D ("cmaa2" or "off"; "off" for sessions from before the choice, which had none).
     Public Property AntiAliasing As String = "off"
+    ' DLSS's mode in that session ("" without DLSS, or from before the choice: Quality).
+    Public Property DlssMode As String = ""
     ' A lab run (--stop-after): never the player's last session.
     Public Property Lab As Boolean
     ' Graphics > Quality as the session ran it (the game's settings with the VR choices over them); Nothing when the
@@ -43,6 +45,7 @@ Public NotInheritable Class LastVrSession
             .Lab = values.TryGetValue("stop_after_s", value) AndAlso value <> ""}
         If values.TryGetValue("fov", value) AndAlso value <> "" Then result.Fov = value
         If values.TryGetValue("vr_antialiasing", value) AndAlso value <> "" Then result.AntiAliasing = value
+        If result.AntiAliasing = "dlss" Then result.DlssMode = If(values.TryGetValue("dlss_mode", value) AndAlso value <> "", value, "quality")
         If values.TryGetValue("vr_quality", value) Then result.VrQuality = GraphicsCatalog.Current.ParseValues(value)
         Return result
     End Function

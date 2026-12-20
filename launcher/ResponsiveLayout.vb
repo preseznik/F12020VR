@@ -158,6 +158,12 @@ Public Class VerticalStack
             For Each child As Control In Controls
                 Dim header = TryCast(child, SectionHeader)
                 If header IsNot Nothing Then collapsed = header.Collapsed
+                ' A note Tutorial leaves out (TutorialNote) takes no room, collapsed or not.
+                Dim note = TryCast(child, TutorialNote)
+                If note IsNot Nothing AndAlso note.Hidden Then
+                    collapsedHidden.Remove(child) : child.Visible = False
+                    Continue For
+                End If
                 If collapsed AndAlso header Is Nothing Then
                     ' Hidden rows also leave the tab order.
                     collapsedHidden.Add(child) : child.Visible = False

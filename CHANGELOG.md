@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **DLSS mode and sharpening** (**Graphics → DLSS mode**, **DLSS sharpening**, with Anti-aliasing in 3D on DLSS): F1
+  2020 only had DLSS Quality, without sharpening. Balanced, Performance and Ultra Performance render smaller for a
+  higher frame rate and a softer picture; sharpening, from 10 to 100 %, uses DLSS's own sharpening to win back detail.
+- **A quieter launcher**: each option keeps one short line at most. **Settings → Launcher preferences → Tutorial**
+  (off by default) shows the full explanations again; Help keeps the full instructions either way.
+- **Help / About opens with everything in view**, the update buttons included, without scrolling.
+
 ## 0.0.5 (Experimental)
 
 - **Frame generation 2x** (**Graphics → Performance → Frame generation 2x**, experimental, off by default): F1 2020
