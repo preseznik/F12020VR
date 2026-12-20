@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.7 (Experimental)
+
 - **Wheels that are two controllers** (a Fanatec CSL DD): when Windows gives such a wheel a new identity (another USB
   port, a driver update), the launcher now finds the half with your pedals by reading where they rest, instead of
   naming the wheel as not connected. F1 2020 is then shown only that half, as since 0.0.2, so the other half's idle
