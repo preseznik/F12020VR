@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.6 (Experimental)
+
 - **DLSS mode and sharpening** (**Graphics → DLSS mode**, **DLSS sharpening**, with Anti-aliasing in 3D on DLSS): F1
   2020 only had DLSS Quality, without sharpening. Balanced, Performance and Ultra Performance render smaller for a
   higher frame rate and a softer picture; sharpening, from 10 to 100 %, uses DLSS's own sharpening to win back detail.
