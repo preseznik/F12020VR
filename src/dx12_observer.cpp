@@ -21,6 +21,7 @@
 #include "cockpit_wheel.h"
 #include "rumble.h"
 #include "video_playback.h"
+#include "wheel_surface.h"
 #include "wheel_instances.h"
 #include "screen_vr12.h"
 #include <d3d12.h>
@@ -166,7 +167,10 @@ void Initialize() {
         if(state.vr && cockpit::Requested()) {
             cockpit::Install(cockpit::Executable::Dx12,Log);
             // Both eyes of an alternate-eye pair from one game step (eye_time.h); one-frame stereo has them from one frame.
-            if(!hudredirect::ReplayRequested() && eyetime::Requested() && eyetime::Install(Log)) cockpit::SetStepQuery(&eyetime::Recent);
+            if(!hudredirect::ReplayRequested() && eyetime::Requested() && eyetime::Install(Log)) {
+                cockpit::SetStepQuery(&eyetime::Recent);
+                wheelsurface::Install(Log);
+            }
             // One-frame stereo (lab): g_scene tracking from the device's creation on, so the root signatures and
             // constant views the game creates at start-up are known (research instrumentation excludes it).
             if(hudredirect::ReplayRequested() && !state.frameMap && !state.drawRecorder) sceneconstants::InstallAtDeviceCreation(Log);
