@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- **Choose game folder…** (**Settings → Paths and runtime**): use another F1 2020 folder. The folder is checked at
-  once, the launcher opens again for it with that folder's own settings, and F12020VR remembers the choice.
-- **SteamVR's desktop theater** stays off during SteamVR sessions, so SteamVR doesn't also show F1 2020 on its big
-  virtual screen. Your own setting comes back when the game closes, or with **Restore original files** if SteamVR was
-  closed first.
+## 0.0.8 (Experimental)
+
+- **Steering wheel force feedback.** Fixed a pull to one side when accelerating or braking in VR
+  ([#2](https://github.com/preseznik/F12020VR/issues/2)). If you set **On track effects** to **0** as a workaround,
+  restore your usual value. The stock Logitech G25 preset uses **30**. The reporter tested the fix on a G25
+  with track effects enabled in both VR and flat mode.
+- **Choose game folder…** under **Settings → Paths and runtime** lets you switch between F1 2020 installations.
+  The launcher checks the folder, reopens with that folder's settings and remembers your choice.
+- **SteamVR desktop theater.** F12020VR turns off the extra theater screen during SteamVR sessions and restores
+  your setting when the game closes. If you quit SteamVR first, start it again and choose **Restore original files**.
 
 ## 0.0.7 (Experimental)
 
